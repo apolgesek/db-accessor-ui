@@ -77,6 +77,8 @@ describe('application shell browser login session', () => {
   let reloadPage: jasmine.Spy;
   let checkAuth: jasmine.Spy;
   let storage: Storage | null;
+  // The login whose credentials are in shared storage; null once a logout cleared them.
+  let credentialsOf: string | null;
   // Belongs to one tab and survives its page loads.
   let tabStorage: Storage;
   let userInput: WeakSet<Event>;
@@ -111,6 +113,7 @@ describe('application shell browser login session', () => {
             authenticated,
             getPayloadFromIdToken: () => of({}),
             getAccessToken: () => of('fake-access-token'),
+            getPayloadFromAccessToken: () => of(credentialsOf ? { origin_jti: credentialsOf } : {}),
             getIdToken: () => of('fake-id-token'),
             logoffLocal,
           },
@@ -168,6 +171,10 @@ describe('application shell browser login session', () => {
     await startAndOpenProtectedRoute();
     http.expectOne(`${API}/session`).flush(established, { status: 201, statusText: 'Created' });
     await settle();
+    answerNotifications();
+  }
+
+  function answerNotifications(): void {
     http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
   }
 
@@ -228,6 +235,7 @@ describe('application shell browser login session', () => {
     window.localStorage.clear();
     storage = window.localStorage;
     tabStorage = newTabStorage();
+    credentialsOf = 'lineage-1';
     userInput = new WeakSet();
   });
 
@@ -251,7 +259,7 @@ describe('application shell browser login session', () => {
 
     expect(router.url).toBe('/my-requests');
     expect(text()).toContain('My requests');
-    http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+    answerNotifications();
     expect(socketUrls).toEqual(['wss://ws.test?token=fake-access-token']);
   });
 
@@ -280,7 +288,7 @@ describe('application shell browser login session', () => {
     await settle();
 
     expect(text()).toContain('My requests');
-    http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+    answerNotifications();
   });
 
   it('shows the setup error when the backend cannot be reached', async () => {
@@ -343,7 +351,7 @@ describe('application shell browser login session', () => {
       await startAndOpenProtectedRoute();
       http.expectOne(`${API}/session`).flush(snapshot, { status: 201, statusText: 'Created' });
       await settle();
-      http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+      answerNotifications();
       const shell = fixture.nativeElement as HTMLElement;
       expect(shell.querySelector(skeleton)).toBeNull();
 
@@ -475,7 +483,7 @@ describe('application shell browser login session', () => {
       http.expectNone(activityUrl);
       http.expectOne(`${API}/session`).flush(snapshot, { status: 201, statusText: 'Created' });
       await settle();
-      http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+      answerNotifications();
       http.expectNone(activityUrl);
     });
 
@@ -1059,12 +1067,13 @@ describe('application shell browser login session', () => {
         expect(inFlight.cancelled).toBeTrue();
 
         // The reloaded page establishes the session of the credentials now in storage.
+        credentialsOf = 'lineage-2';
         TestBed.resetTestingModule();
         setUp();
         await startAndOpenProtectedRoute();
         http.expectOne({ method: 'POST', url: `${API}/session` }).flush(newerLogin);
         await settle();
-        http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+        answerNotifications();
         expect(text()).toContain('My requests');
         expect(reloadPage).not.toHaveBeenCalled();
       });
@@ -1114,6 +1123,36 @@ describe('application shell browser login session', () => {
         expect(logoffLocal).not.toHaveBeenCalled();
       });
 
+      it('keeps the newer credentials when it learns late that its own session ended', async () => {
+        await startActiveSession();
+        // The user signed in again, but the backend has not confirmed the newer session yet.
+        credentialsOf = 'lineage-2';
+
+        await otherTabStores({ sessionId: 'lineage-1', ended: 'timeout' });
+
+        expect(reloadPage).toHaveBeenCalledTimes(1);
+        expect(logoffLocal).not.toHaveBeenCalled();
+        expect(navigateAway).not.toHaveBeenCalled();
+      });
+
+      for (const { name, answer } of [
+        { name: 'confirmed', answer: (establish: TestRequest) => establish.flush(snapshot) },
+        { name: 'refused', answer: (establish: TestRequest) => reject(establish, 'LOGIN_REQUIRED') },
+      ]) {
+        it(`switches a tab that is still starting when the older session is ${name} late`, async () => {
+          setUp();
+          await startAndOpenProtectedRoute();
+          const establish = http.expectOne(`${API}/session`);
+          credentialsOf = 'lineage-2';
+          window.localStorage.setItem(SHARED_SESSION, JSON.stringify(newerDeadline()));
+
+          answer(establish);
+          await settle();
+
+          expectSwitched();
+        });
+      }
+
       it('replaces the record of an earlier login when it starts', async () => {
         jasmine.clock().install().mockDate(SIGN_IN);
         window.localStorage.setItem(
@@ -1124,7 +1163,7 @@ describe('application shell browser login session', () => {
         await startAndOpenProtectedRoute();
         http.expectOne(`${API}/session`).flush(snapshot);
         await settle();
-        http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+        answerNotifications();
 
         expect(reloadPage).not.toHaveBeenCalled();
         expect(warning()).toBeNull();
@@ -1272,6 +1311,73 @@ describe('application shell browser login session', () => {
         expect(navigateAway).toHaveBeenCalledOnceWith(COGNITO_LOGOUT);
       });
     });
+
+    describe('while a tab has not confirmed the session yet', () => {
+      const establishRequest = { method: 'POST', url: `${API}/session` };
+
+      async function openSecondTab(): Promise<TestRequest> {
+        const localDeadline = Date.now() + 10 * MINUTE;
+        const running = { sessionId: 'lineage-1', localDeadline, revision: 3 };
+        window.localStorage.setItem(SHARED_SESSION, JSON.stringify(running));
+        setUp();
+        await startAndOpenProtectedRoute();
+        return http.expectOne(establishRequest);
+      }
+
+      for (const { name, ended, endSession } of [
+        {
+          name: 'the user logs out of the setup error',
+          ended: 'logout',
+          endSession: async (establish: TestRequest) => {
+            unavailable(establish);
+            await settle();
+            clickLogout();
+          },
+        },
+        {
+          name: 'the backend refuses the login',
+          ended: 'session-ended',
+          endSession: async (establish: TestRequest) => reject(establish, 'LOGIN_REQUIRED'),
+        },
+        {
+          name: 'the access token is refused',
+          ended: 'login-expired',
+          endSession: async (establish: TestRequest) => uncoded401(establish),
+        },
+      ]) {
+        it(`ends the session for the other tabs when ${name}`, async () => {
+          await endSession(await openSecondTab());
+          await settle();
+
+          expect(navigateAway).toHaveBeenCalledOnceWith(COGNITO_LOGOUT);
+          expect(sharedSession()).toEqual({ sessionId: 'lineage-1', ended });
+        });
+      }
+
+      it('logs out of the setup error when another tab ends the session', async () => {
+        unavailable(await openSecondTab());
+        await settle();
+        expect(text()).toContain('Your session could not be started');
+
+        credentialsOf = null;
+        await otherTabStores({ sessionId: 'lineage-1', ended: 'timeout' });
+
+        expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+      });
+
+      it('leaves a signed-out tab on the login page alone', async () => {
+        credentialsOf = null;
+        await loadLoginPage();
+
+        await otherTabStores({ sessionId: 'lineage-1', ended: 'timeout' });
+        credentialsOf = 'lineage-2';
+        await otherTabStores({ sessionId: 'lineage-2', localDeadline: Date.now() + MINUTE, revision: 1 });
+
+        expect(router.url).toBe('/login');
+        expect(navigateAway).not.toHaveBeenCalled();
+        expect(reloadPage).not.toHaveBeenCalled();
+      });
+    });
   });
 
   it('explains the logout once, not again when the login page is reloaded or opened in a new tab', async () => {
@@ -1289,12 +1395,13 @@ describe('application shell browser login session', () => {
     reject(http.expectOne(`${API}/session`), 'SESSION_EXPIRED');
 
     // The tab was closed during the redirect.
+    credentialsOf = 'lineage-2';
     TestBed.resetTestingModule();
     setUp();
     await startAndOpenProtectedRoute();
     http.expectOne(`${API}/session`).flush(newerLogin, { status: 201, statusText: 'Created' });
     await settle();
-    http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+    answerNotifications();
 
     expect(text()).toContain('My requests');
     expect(await loadLoginPage()).not.toContain('signed out because of inactivity');

@@ -7,6 +7,7 @@ import {
   ReplaySubject,
   share,
   Subscription,
+  take,
   takeUntil,
   tap,
   timeout,
@@ -20,8 +21,6 @@ import {
   SharedSession,
 } from '../models';
 import { PAGE_RELOAD } from '../page-reload';
-import { SHARED_STORAGE } from '../shared-storage';
-import { ConfigService } from './config.service';
 import { LogoutReason, LogoutReasonService } from './logout-reason.service';
 import { LogoutService } from './logout.service';
 import { SessionHttp } from './session-http';
@@ -64,8 +63,6 @@ const REASONS_BY_SHARED_ENDING: Record<SharedEnding, LogoutReason> = {
 export class SessionCoordinator implements OnDestroy {
   private readonly sessionHttp = inject(SessionHttp);
   private readonly sharedSession = inject(SharedSessionService);
-  private readonly storage = inject(SHARED_STORAGE);
-  private readonly configService = inject(ConfigService);
   private readonly logoutService = inject(LogoutService);
   private readonly logoutReasonService = inject(LogoutReasonService);
   private readonly oidcSecurityService = inject(OidcSecurityService);
@@ -76,13 +73,15 @@ export class SessionCoordinator implements OnDestroy {
   private readonly remainingMsSignal = signal<number | null>(null);
   private readonly sessionIdSignal = signal<string | null>(null);
   private readonly endedSubject = new ReplaySubject<void>(1);
-  private readonly statusCheckFailedSignal = signal(false);
+  private readonly retryOfferedSignal = signal(false);
   private readonly switchingLoginSignal = signal(false);
   private usableWaiters: (() => void)[] = [];
+  // Session ID of the login this tab started with, known before the backend confirms the session.
+  private loginSessionId: string | null = null;
   private deadline: SharedDeadline | null = null;
   private deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   private statusCheck: Subscription | undefined;
-  private readonly otherTabs = this.sharedSession.changedElsewhere.subscribe(() =>
+  private readonly otherTabsSubscription = this.sharedSession.changedElsewhere.subscribe(() =>
     this.followSharedSession(),
   );
 
@@ -91,8 +90,8 @@ export class SessionCoordinator implements OnDestroy {
   readonly remainingMs = this.remainingMsSignal.asReadonly();
   // Set once per confirmed session, unlike `state`, which also changes with every warning.
   readonly sessionId = this.sessionIdSignal.asReadonly();
-  // Locked tab: the session could not be confirmed, or not shared with the other tabs, so Retry is offered.
-  readonly statusCheckFailed = this.statusCheckFailedSignal.asReadonly();
+  // Locked tab: the session could not be confirmed, or not shared with the other tabs, so the user can retry.
+  readonly retryOffered = this.retryOfferedSignal.asReadonly();
   // Terminating tab: it restarts as a newer login rather than signing out.
   readonly switchingLogin = this.switchingLoginSignal.asReadonly();
   // Emits once the session is over, also to late subscribers. In-flight work for the session stops here.
@@ -104,13 +103,13 @@ export class SessionCoordinator implements OnDestroy {
   ngOnDestroy(): void {
     clearTimeout(this.deadlineTimer);
     this.statusCheck?.unsubscribe();
-    this.otherTabs.unsubscribe();
+    this.otherTabsSubscription.unsubscribe();
   }
 
   // Called before the OIDC login is checked, since OIDC keeps its state in the same storage. Without shared
   // storage the tabs cannot act as one session, so the tab shows the setup error instead of running one alone.
   canStart(): boolean {
-    if (this.isStorageAvailable()) return true;
+    if (this.sharedSession.isAvailable()) return true;
 
     this.storageBlockedSignal.set(true);
     this.stateSignal.set('setupError');
@@ -120,13 +119,14 @@ export class SessionCoordinator implements OnDestroy {
   // Called once the OIDC login is confirmed: fresh login, reload, or a new tab.
   start(): void {
     this.logoutReasonService.clear();
+    this.loginSessionId = this.credentialsSessionId();
     this.establish();
   }
 
   // Locked tab: ask for the status again. Setup error screen: try establishing again, or rerun the whole startup
   // if it never got past storage.
   retry(): void {
-    if (this.state() === 'locked' && this.statusCheckFailed()) {
+    if (this.state() === 'locked' && this.retryOffered()) {
       this.checkStatus();
       return;
     }
@@ -199,14 +199,13 @@ export class SessionCoordinator implements OnDestroy {
       return;
     }
 
-    let shared = this.sharedSession.read();
-    // A tab that is starting takes over from the record of an earlier login.
-    if (!this.deadline && shared?.sessionId !== sessionId) shared = null;
-    if (this.yieldToOtherTab(shared, sessionId)) return;
+    if (this.yieldToOtherTab()) return;
 
     let latest: SharedDeadline = { sessionId, localDeadline, revision };
-    for (const known of [this.deadline, shared]) {
-      if (known && !('ended' in known) && known.revision > latest.revision) latest = known;
+    for (const known of [this.deadline, this.sharedSession.read()]) {
+      // A tab that is starting can still find the record of an earlier login, which it replaces.
+      if (!known || 'ended' in known || known.sessionId !== sessionId) continue;
+      if (known.revision > latest.revision) latest = known;
     }
     if (!this.sharedSession.write(latest)) {
       this.withholdSession();
@@ -228,19 +227,18 @@ export class SessionCoordinator implements OnDestroy {
     }
     clearTimeout(this.deadlineTimer);
     this.stateSignal.set('locked');
-    this.statusCheckFailedSignal.set(true);
+    this.retryOfferedSignal.set(true);
   }
 
-  // Another tab changed the shared record. A tab that is still starting learns its session from the backend.
+  // Another tab changed the shared record. A tab that is still starting learns its deadline from the backend.
   private followSharedSession(): void {
-    if (!this.deadline) return;
+    if (this.yieldToOtherTab() || !this.deadline) return;
 
     const shared = this.sharedSession.read();
     if (!shared) {
       this.checkStatus();
       return;
     }
-    if (this.yieldToOtherTab(shared, this.deadline.sessionId)) return;
     if ('ended' in shared || shared.revision <= this.deadline.revision) return;
 
     this.deadline = shared;
@@ -251,18 +249,44 @@ export class SessionCoordinator implements OnDestroy {
 
   // Gives way when another tab already ended this session or signed in anew, and returns whether it did. Checked
   // before acting on any response too, since one can arrive before the browser reports the other tab's change.
-  private yieldToOtherTab(shared: SharedSession | null, sessionId: string): boolean {
-    if (!shared) return false;
+  private yieldToOtherTab(): boolean {
+    const sessionId = this.currentSessionId();
+    if (!sessionId) return false;
 
-    if (shared.sessionId !== sessionId) {
+    const shared = this.sharedSession.read();
+    if (this.isReplaced(shared)) {
       this.switchToNewerLogin();
       return true;
     }
-    if (!('ended' in shared)) return false;
+    if (!shared || !('ended' in shared) || shared.sessionId !== sessionId) return false;
 
     this.tearDown();
     this.logoutService.logout(REASONS_BY_SHARED_ENDING[shared.ended]);
     return true;
+  }
+
+  // A newer login owns the shared credentials from the moment it completes, before its session is recorded. For a
+  // tab that is still starting only the credentials tell, as the record can also be left from an earlier login.
+  private isReplaced(shared: SharedSession | null): boolean {
+    const owner = this.credentialsSessionId();
+    if (owner && this.loginSessionId && owner !== this.loginSessionId) return true;
+
+    return Boolean(this.deadline && shared && shared.sessionId !== this.deadline.sessionId);
+  }
+
+  // Null for a tab without a login, and once the session is over.
+  private currentSessionId(): string | null {
+    return this.deadline?.sessionId ?? this.loginSessionId;
+  }
+
+  // The backend uses the access token's `origin_jti` as the session ID. Null when a logout cleared the credentials.
+  private credentialsSessionId(): string | null {
+    let sessionId: unknown;
+    this.oidcSecurityService
+      .getPayloadFromAccessToken()
+      .pipe(take(1))
+      .subscribe({ next: (payload) => (sessionId = payload?.origin_jti), error: () => undefined });
+    return typeof sessionId === 'string' ? sessionId : null;
   }
 
   // The newer login owns the shared credentials now, so they stay untouched. Reloading discards everything that
@@ -306,11 +330,11 @@ export class SessionCoordinator implements OnDestroy {
   private checkStatus(): void {
     if (this.statusCheck && !this.statusCheck.closed) return;
 
-    this.statusCheckFailedSignal.set(false);
+    this.retryOfferedSignal.set(false);
     this.statusCheck = this.sessionHttp
       .getStatus()
       .pipe(this.applyAnswer())
-      .subscribe({ error: () => this.statusCheckFailedSignal.set(true) });
+      .subscribe({ error: () => this.retryOfferedSignal.set(true) });
   }
 
   // Applies the backend's answer about a running session. Errors reach the caller only while the session goes on.
@@ -343,10 +367,10 @@ export class SessionCoordinator implements OnDestroy {
   private end(reason?: LogoutReason): void {
     if (this.state() === 'terminating') return;
 
-    const sessionId = this.deadline?.sessionId;
-    if (sessionId) {
-      if (this.yieldToOtherTab(this.sharedSession.read(), sessionId)) return;
+    if (this.yieldToOtherTab()) return;
 
+    const sessionId = this.currentSessionId();
+    if (sessionId) {
       // Without a reason the user signed out here, which this tab need not explain but the others do.
       this.sharedSession.write({
         sessionId,
@@ -362,21 +386,9 @@ export class SessionCoordinator implements OnDestroy {
     this.stateSignal.set('terminating');
     clearTimeout(this.deadlineTimer);
     this.deadline = null;
+    this.loginSessionId = null;
     this.endedSubject.next();
     this.sessionIdSignal.set(null);
     this.remainingMsSignal.set(null);
-  }
-
-  private isStorageAvailable(): boolean {
-    if (!this.storage) return false;
-
-    const probeKey = `${this.configService.storagePrefix()}:session-storage-probe`;
-    try {
-      this.storage.setItem(probeKey, '1');
-      this.storage.removeItem(probeKey);
-      return true;
-    } catch {
-      return false;
-    }
   }
 }

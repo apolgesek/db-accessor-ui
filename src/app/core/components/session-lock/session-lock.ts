@@ -20,7 +20,7 @@ export class SessionLock implements OnDestroy {
 
   terminating = computed(() => this.sessionCoordinator.state() === 'terminating');
   switchingLogin = this.sessionCoordinator.switchingLogin;
-  checkFailed = this.sessionCoordinator.statusCheckFailed;
+  retryOffered = this.sessionCoordinator.retryOffered;
   storageBlocked = this.sessionCoordinator.storageBlocked;
 
   constructor() {

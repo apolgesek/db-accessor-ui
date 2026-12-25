@@ -23,6 +23,19 @@ export class SharedSessionService {
       )
     : EMPTY;
 
+  isAvailable(): boolean {
+    if (!this.storage) return false;
+
+    const probeKey = `${this.configService.storagePrefix()}:session-storage-probe`;
+    try {
+      this.storage.setItem(probeKey, '1');
+      this.storage.removeItem(probeKey);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // Null when there is no usable record: missing, malformed, or unreadable.
   read(): SharedSession | null {
     try {
