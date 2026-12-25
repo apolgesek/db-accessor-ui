@@ -520,6 +520,29 @@ describe('application shell browser login session', () => {
       expect(countdown()).toBe('2:00');
     });
 
+    it('opens with Continue focused, so a key typed as it appears cannot sign the user out', async () => {
+      await startActiveSession();
+      const focus = spyOn(HTMLElement.prototype, 'focus').and.callThrough();
+      await passTime(14 * MINUTE);
+
+      // Without animations the modal focuses its container last, so look at which button it picked.
+      const buttons = focus.calls.all().map(({ object }) => object as HTMLElement).filter((el) => el.matches('button'));
+      expect(buttons).toEqual([continueButton()]);
+    });
+
+    it('signs out from the warning without extending the session or giving a reason', async () => {
+      await startActiveSession();
+      await passTime(14 * MINUTE);
+
+      click(warning()!.querySelector('.session-warning__logout')!);
+      const report = http.expectOne(activityUrl);
+      await settle();
+
+      expect(report.cancelled).toBeTrue();
+      expect(warning()).toBeNull();
+      expect(await returnToLoginPage()).not.toContain('signed out');
+    });
+
     for (const { name, fail } of unconfirmed) {
       it(`says so and keeps the deadline when Continue fails because ${name}`, async () => {
         await startActiveSession();

@@ -23,6 +23,10 @@ export class SessionWarning {
   // Each warning starts without the failure of an earlier one.
   continueFailed = linkedSignal({ source: this.visible, computation: () => false });
 
+  logout(): void {
+    this.sessionCoordinator.logout();
+  }
+
   async continue(): Promise<void> {
     this.continuing.set(true);
     this.continueFailed.set(false);

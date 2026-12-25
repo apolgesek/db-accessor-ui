@@ -9,12 +9,11 @@
   [nzFooter]="footer"
 >
   <ng-container *nzModalContent>
-    <p>
-      You will be signed out in
-      <strong class="session-warning__countdown" role="timer">{{ countdown() }}</strong>
-      because of inactivity.
-    </p>
-    <p>If you are signed out, unsaved changes will be lost.</p>
+    <div class="session-warning__message">
+      <p class="session-warning__countdown" role="timer">{{ countdown() }}</p>
+      <p>You will be signed out because of inactivity when the countdown ends.</p>
+      <p>If you are signed out, unsaved changes will be lost.</p>
+    </div>
     @if (continueFailed()) {
       <nz-alert
         nzType="error"
@@ -25,8 +24,10 @@
     }
   </ng-container>
   <ng-template #footer>
+    <button class="session-warning__logout" nz-button type="button" (click)="logout()">Log out</button>
     <button
       class="session-warning__continue"
+      cdkFocusInitial
       nz-button
       nzType="primary"
       type="button"
