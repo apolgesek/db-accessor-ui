@@ -184,6 +184,10 @@ describe('application shell browser login session', () => {
   async function returnToLoginPage(): Promise<string> {
     expect(navigateAway).toHaveBeenCalledOnceWith(COGNITO_LOGOUT);
     http.verify();
+    return loadLoginPage();
+  }
+
+  async function loadLoginPage(): Promise<string> {
     TestBed.resetTestingModule();
     setUp();
     checkAuth.and.returnValue(of({ isAuthenticated: false, userData: null }));
@@ -793,21 +797,29 @@ describe('application shell browser login session', () => {
     });
   });
 
-  it('shows no reason on the login page once a later sign-in has replaced the ended session', async () => {
+  it('explains the logout once, not again when the login page is reloaded or opened in a new tab', async () => {
     await startActiveSession();
     await passTime(15 * MINUTE);
     reject(http.expectOne(`${API}/session`), 'SESSION_EXPIRED');
-    await returnToLoginPage();
 
+    expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+    expect(await loadLoginPage()).not.toContain('signed out because of inactivity');
+  });
+
+  it('drops a reason the login page never showed once the user signs in again', async () => {
+    await startActiveSession();
+    await passTime(15 * MINUTE);
+    reject(http.expectOne(`${API}/session`), 'SESSION_EXPIRED');
+
+    // The tab was closed during the redirect.
     TestBed.resetTestingModule();
     setUp();
     await startAndOpenProtectedRoute();
     http.expectOne(`${API}/session`).flush(snapshot, { status: 201, statusText: 'Created' });
     await settle();
     http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
-    clickLogout();
 
-    expect(await returnToLoginPage()).not.toContain('inactivity');
+    expect(await loadLoginPage()).not.toContain('signed out because of inactivity');
   });
 });
 

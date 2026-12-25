@@ -28,7 +28,7 @@ export class Login {
   private readonly oidcSecurityService = inject(OidcSecurityService);
   private readonly lastSignedInAccountService = inject(LastSignedInAccountService);
 
-  private readonly logoutReason = inject(LogoutReasonService).get();
+  private readonly logoutReason = inject(LogoutReasonService).take();
 
   logoutMessage = this.logoutReason && REASON_MESSAGES[this.logoutReason];
   lastSignedInAccount = signal<LastSignedInAccount | null>(this.lastSignedInAccountService.get());

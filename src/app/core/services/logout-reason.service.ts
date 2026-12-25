@@ -11,8 +11,7 @@ export const LOGOUT_REASONS = [
 
 export type LogoutReason = (typeof LOGOUT_REASONS)[number];
 
-// Carries why a session ended across the Cognito logout redirect to the login page. Kept until the next sign-in,
-// so reloading the login page still explains it.
+// Carries why a session ended across the Cognito logout redirect to the login page, which shows it once.
 @Injectable({
   providedIn: 'root',
 })
@@ -20,9 +19,11 @@ export class LogoutReasonService {
   private readonly storage = inject(SHARED_STORAGE);
   private readonly configService = inject(ConfigService);
 
-  get(): LogoutReason | null {
+  // Returns the stored reason and forgets it, so a reload or a new tab does not explain an old logout again.
+  take(): LogoutReason | null {
     try {
       const stored = this.storage?.getItem(this.storageKey());
+      this.clear();
       return LOGOUT_REASONS.find((reason) => reason === stored) ?? null;
     } catch {
       return null;
