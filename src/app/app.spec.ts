@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpClient, HttpErrorResponse, provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting, TestRequest } from '@angular/common/http/testing';
@@ -37,6 +37,17 @@ const unavailable = (request: TestRequest) =>
     { status: 503, statusText: 'Service Unavailable' },
   );
 
+const uncoded401 = (request: TestRequest) =>
+  request.flush({ message: 'Unauthorized' }, { status: 401, statusText: 'Unauthorized' });
+
+// Ways a session request can fail without saying anything about the session.
+const unconfirmed: { name: string; fail: (request: TestRequest) => void }[] = [
+  { name: 'the session store is unavailable', fail: unavailable },
+  { name: 'the network fails', fail: (request) => request.error(new ProgressEvent('error')) },
+  { name: 'no answer arrives within 10 seconds', fail: () => jasmine.clock().tick(10_000) },
+  { name: 'the access token is still waiting for renewal', fail: uncoded401 },
+];
+
 @Component({ template: '<p class="protected-page">My requests</p><input class="reason" />' })
 class ProtectedPage {}
 
@@ -47,6 +58,8 @@ describe('application shell browser login session', () => {
   let socketUrls: string[];
   let navigateAway: jasmine.Spy;
   let logoffLocal: jasmine.Spy;
+  // Whether the OIDC library still holds credentials it can renew.
+  let authenticated: WritableSignal<{ isAuthenticated: boolean }>;
   let reloadPage: jasmine.Spy;
   let checkAuth: jasmine.Spy;
   let storage: Storage | null;
@@ -58,6 +71,7 @@ describe('application shell browser login session', () => {
     sockets = [];
     navigateAway = jasmine.createSpy('navigateAway');
     logoffLocal = jasmine.createSpy('logoffLocal');
+    authenticated = signal({ isAuthenticated: true });
     reloadPage = jasmine.createSpy('reloadPage');
     checkAuth = jasmine
       .createSpy('checkAuth')
@@ -78,6 +92,7 @@ describe('application shell browser login session', () => {
           provide: OidcSecurityService,
           useValue: {
             checkAuth,
+            authenticated,
             getPayloadFromIdToken: () => of({}),
             getAccessToken: () => of('fake-access-token'),
             getIdToken: () => of('fake-id-token'),
@@ -157,6 +172,8 @@ describe('application shell browser login session', () => {
   const warning = () => document.querySelector('.session-warning');
   const countdown = () => warning()?.querySelector('.session-warning__countdown')?.textContent?.trim();
   const continueButton = () => warning()!.querySelector<HTMLButtonElement>('.session-warning__continue')!;
+  const clickLogout = () =>
+    (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.app__logout')!.click();
   const lock = () => document.querySelector('.session-lock');
   const retryButton = () => lock()!.querySelector<HTMLButtonElement>('.session-lock__retry');
 
@@ -480,11 +497,7 @@ describe('application shell browser login session', () => {
       expect(countdown()).toBe('2:00');
     });
 
-    for (const { name, fail } of [
-      { name: 'the server rejects it', fail: unavailable },
-      { name: 'the network fails', fail: (r: TestRequest) => r.error(new ProgressEvent('error')) },
-      { name: 'no answer arrives within 10 seconds', fail: () => jasmine.clock().tick(10_000) },
-    ]) {
+    for (const { name, fail } of unconfirmed) {
       it(`says so and keeps the deadline when Continue fails because ${name}`, async () => {
         await startActiveSession();
         await passTime(14 * MINUTE);
@@ -555,12 +568,8 @@ describe('application shell browser login session', () => {
       });
     }
 
-    for (const { name, fail } of [
-      { name: 'cannot be reached', fail: (r: TestRequest) => r.error(new ProgressEvent('error')) },
-      { name: 'is unavailable', fail: unavailable },
-      { name: 'does not answer within 10 seconds', fail: () => jasmine.clock().tick(10_000) },
-    ]) {
-      it(`stays locked with Retry when the server ${name}, leaving the shared login untouched`, async () => {
+    for (const { name, fail } of unconfirmed) {
+      it(`stays locked with Retry when ${name}, leaving the shared login untouched`, async () => {
         const status = await lockAtDeadline();
         const stored = JSON.stringify(window.localStorage);
         fail(status);
@@ -667,13 +676,47 @@ describe('application shell browser login session', () => {
       expect(text()).toContain('My requests');
     });
 
+    // A renewal that fails with a server error makes the library drop its credentials for good.
+    it('logs out with the login-expired reason when activity is refused after the credentials were dropped', async () => {
+      await startActiveSession();
+      authenticated.set({ isAuthenticated: false });
+
+      press();
+      uncoded401(http.expectOne(activityUrl));
+      await settle();
+
+      http.expectNone(activityUrl);
+      expect(await returnToLoginPage()).toContain('Your sign-in has expired');
+    });
+
+    it('releases a locked tab to the login page when the credentials were dropped', async () => {
+      await startActiveSession();
+      await passTime(15 * MINUTE);
+      authenticated.set({ isAuthenticated: false });
+
+      uncoded401(http.expectOne(`${API}/session`));
+
+      expect(await returnToLoginPage()).toContain('Your sign-in has expired');
+    });
+
+    it('logs out with the login-expired reason when a fresh access token is refused at startup', async () => {
+      setUp();
+      await startAndOpenProtectedRoute();
+
+      uncoded401(http.expectOne(`${API}/session`));
+      await settle();
+
+      http.expectNone(`${API}/session`);
+      expect(await returnToLoginPage()).toContain('Your sign-in has expired');
+    });
+
     it('logs out with the login-expired reason when a business request gets a 401 without a code', async () => {
       await startActiveSession();
       TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
       TestBed.inject(HttpClient).get(`${API}/accounts`).subscribe();
       const other = http.expectOne(`${API}/accounts`);
 
-      http.expectOne(`${API}/request`).flush({ message: 'Unauthorized' }, { status: 401, statusText: 'Unauthorized' });
+      uncoded401(http.expectOne(`${API}/request`));
       await settle();
 
       expect(other.cancelled).toBeTrue();
@@ -721,7 +764,7 @@ describe('application shell browser login session', () => {
       await startAndOpenProtectedRoute();
       const establish = http.expectOne(`${API}/session`);
 
-      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.app__logout')!.click();
+      clickLogout();
       if (!establish.cancelled) establish.flush(snapshot);
       await settle();
 
@@ -743,7 +786,7 @@ describe('application shell browser login session', () => {
     http.expectOne(`${API}/session`).flush(snapshot, { status: 201, statusText: 'Created' });
     await settle();
     http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
-    (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.app__logout')!.click();
+    clickLogout();
 
     expect(await returnToLoginPage()).not.toContain('inactivity');
   });

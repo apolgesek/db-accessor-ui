@@ -23,7 +23,8 @@ export class ActivityReporter {
   private inFlightReport: Subscription | undefined;
 
   private readonly onActivity = (event: Event): void => {
-    if (!this.isUserInput(event) || !this.canReport()) return;
+    // Only a session the backend confirmed as active can be extended.
+    if (!this.isUserInput(event) || !this.sessionCoordinator.isUsable()) return;
 
     this.pending = true;
     this.flush();
@@ -50,7 +51,7 @@ export class ActivityReporter {
     if (this.windowTimer && this.sessionCoordinator.state() !== 'warning') return;
 
     this.pending = false;
-    if (!this.canReport()) return;
+    if (!this.sessionCoordinator.isUsable()) return;
 
     clearTimeout(this.windowTimer);
     this.windowTimer = setTimeout(() => {
@@ -58,8 +59,7 @@ export class ActivityReporter {
       this.flush();
     }, COALESCING_WINDOW_MS);
     this.reportInFlight = true;
-    this.inFlightReport = this.sessionCoordinator
-      .reportActivity()
+    this.inFlightReport = this.sessionCoordinator.activityReport
       .pipe(
         finalize(() => {
           this.reportInFlight = false;
@@ -68,10 +68,5 @@ export class ActivityReporter {
       )
       // A failed report extends nothing: the backend's deadline stands.
       .subscribe({ error: () => undefined });
-  }
-
-  // Only a session the backend confirmed as active can be extended.
-  private canReport(): boolean {
-    return this.sessionCoordinator.isUsable();
   }
 }

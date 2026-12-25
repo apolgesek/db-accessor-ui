@@ -19,13 +19,14 @@ export class LogoutService {
 
   // Clears protected state and local credentials, then redirects through the Cognito logout to the login page,
   // which explains the reason when there is one.
-  logout(reason: LogoutReason | null): void {
+  logout(reason?: LogoutReason): void {
     const auth = this.configService.auth();
 
     this.notificationService.reset();
     this.authService.clear();
     this.oidcSecurityService.logoffLocal();
-    this.logoutReasonService.set(reason);
+    if (reason) this.logoutReasonService.set(reason);
+    else this.logoutReasonService.clear();
 
     if (!auth?.clientId || !auth.authority) {
       this.navigate(window.location.origin);

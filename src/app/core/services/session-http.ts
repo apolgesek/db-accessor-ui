@@ -13,17 +13,21 @@ export class SessionHttp {
 
   // Establishes the browser login session for the current login, or returns it unchanged.
   establish(): Observable<ConfirmedSession> {
-    return this.http.post<SessionSnapshot>(`${this.baseUrl}/session`, null).pipe(map(withLocalDeadline));
+    return this.http
+      .post<SessionSnapshot>(`${this.baseUrl}/session`, null)
+      .pipe(map(withLocalDeadline));
   }
 
   // Reads the session without extending it.
-  observe(): Observable<ConfirmedSession> {
+  getStatus(): Observable<ConfirmedSession> {
     return this.http.get<SessionSnapshot>(`${this.baseUrl}/session`).pipe(map(withLocalDeadline));
   }
 
   // Reports qualifying activity; the backend extends the session only while it is still active.
   recordActivity(): Observable<ConfirmedSession> {
-    return this.http.post<SessionSnapshot>(`${this.baseUrl}/session/activity`, null).pipe(map(withLocalDeadline));
+    return this.http
+      .post<SessionSnapshot>(`${this.baseUrl}/session/activity`, null)
+      .pipe(map(withLocalDeadline));
   }
 }
 

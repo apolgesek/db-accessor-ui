@@ -30,12 +30,19 @@ export class LogoutReasonService {
   }
 
   // Never throws: failing to store the explanation must not stop the logout.
-  set(reason: LogoutReason | null): void {
+  set(reason: LogoutReason): void {
     try {
-      if (reason) this.storage?.setItem(this.storageKey(), reason);
-      else this.storage?.removeItem(this.storageKey());
+      this.storage?.setItem(this.storageKey(), reason);
     } catch {
       console.warn('The logout reason could not be stored');
+    }
+  }
+
+  clear(): void {
+    try {
+      this.storage?.removeItem(this.storageKey());
+    } catch {
+      console.warn('The logout reason could not be cleared');
     }
   }
 

@@ -1,6 +1,16 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { inject, Injectable, NgZone, OnDestroy, signal } from '@angular/core';
-import { lastValueFrom, Observable, ReplaySubject, share, Subscription, takeUntil, tap, timeout } from 'rxjs';
+import { OidcSecurityService } from 'angular-auth-oidc-client';
+import {
+  lastValueFrom,
+  MonoTypeOperatorFunction,
+  ReplaySubject,
+  share,
+  Subscription,
+  takeUntil,
+  tap,
+  timeout,
+} from 'rxjs';
 import { ConfirmedSession, isSessionRejectionCode, SessionRejectionCode } from '../models';
 import { PAGE_RELOAD } from '../page-reload';
 import { SHARED_STORAGE } from '../shared-storage';
@@ -34,6 +44,7 @@ export class SessionCoordinator implements OnDestroy {
   private readonly configService = inject(ConfigService);
   private readonly logoutService = inject(LogoutService);
   private readonly logoutReasonService = inject(LogoutReasonService);
+  private readonly oidcSecurityService = inject(OidcSecurityService);
   private readonly reloadPage = inject(PAGE_RELOAD);
   private readonly zone = inject(NgZone);
   private readonly stateSignal = signal<SessionState>('bootstrapping');
@@ -46,16 +57,19 @@ export class SessionCoordinator implements OnDestroy {
   private localDeadline = 0;
   private deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   private statusCheck: Subscription | undefined;
-  private activityReport: Observable<ConfirmedSession> | undefined;
 
   readonly state = this.stateSignal.asReadonly();
   readonly storageBlocked = this.storageBlockedSignal.asReadonly();
   readonly remainingMs = this.remainingMsSignal.asReadonly();
+  // Set once per confirmed session, unlike `state`, which also changes with every warning.
   readonly sessionId = this.sessionIdSignal.asReadonly();
   // Locked tab: the backend could not be asked, so Retry is offered.
   readonly statusCheckFailed = this.statusCheckFailedSignal.asReadonly();
   // Emits once the session is over, also to late subscribers. In-flight work for the session stops here.
   readonly ended = this.endedSubject.asObservable();
+  // Subscribing sends one qualifying-activity report, or joins the one in flight. Only an accepted report moves the
+  // deadline; one that gets no answer in time is abandoned so it cannot hold back later ones.
+  readonly activityReport = this.sessionHttp.recordActivity().pipe(this.applyAnswer(), share());
 
   ngOnDestroy(): void {
     clearTimeout(this.deadlineTimer);
@@ -74,7 +88,7 @@ export class SessionCoordinator implements OnDestroy {
 
   // Called once the OIDC login is confirmed: fresh login, reload, or a new tab.
   start(): void {
-    this.logoutReasonService.set(null);
+    this.logoutReasonService.clear();
     this.establish();
   }
 
@@ -93,28 +107,7 @@ export class SessionCoordinator implements OnDestroy {
 
   // The user chose to sign out.
   logout(): void {
-    this.end(null);
-  }
-
-  // Sends one qualifying-activity report, or joins the one in flight. Only an accepted report moves the deadline;
-  // one that gets no answer in time is abandoned so it cannot hold back later ones.
-  reportActivity(): Observable<ConfirmedSession> {
-    this.activityReport ??= this.sessionHttp.recordActivity().pipe(
-      timeout(REQUEST_TIMEOUT_MS),
-      tap({
-        next: (session) => {
-          this.activityReport = undefined;
-          this.adopt(session);
-        },
-        error: (error: unknown) => {
-          this.activityReport = undefined;
-          this.endIfRejected(error);
-        },
-      }),
-      takeUntil(this.ended),
-      share(),
-    );
-    return this.activityReport;
+    this.end();
   }
 
   // Continue on the expiry warning. Rejects when the extension was not accepted; the deadline then stands.
@@ -122,13 +115,17 @@ export class SessionCoordinator implements OnDestroy {
     if (!this.isUsable()) return;
 
     // Completes without a value when the session ends meanwhile.
-    await lastValueFrom(this.reportActivity(), { defaultValue: undefined });
+    await lastValueFrom(this.activityReport, { defaultValue: undefined });
   }
 
-  // Business requests. A 401 without a code comes from Cognito: the login itself is no longer accepted.
+  // Ends the session when the request was refused: by the backend, with a code, or by Cognito, without one, which
+  // means the login itself is no longer accepted.
   endIfUnauthorized(error: unknown): void {
-    if (this.endIfRejected(error)) return;
-    if (error instanceof HttpErrorResponse && error.status === 401 && !error.error?.code) this.endExpiredLogin();
+    if (!(error instanceof HttpErrorResponse) || error.status !== 401) return;
+
+    const code: unknown = error.error?.code;
+    if (isSessionRejectionCode(code)) this.end(REJECTION_REASONS[code]);
+    else if (!code) this.endExpiredLogin();
   }
 
   // The login can no longer renew its tokens, so no server call could be authenticated either.
@@ -150,13 +147,14 @@ export class SessionCoordinator implements OnDestroy {
     this.stateSignal.set('bootstrapping');
     this.sessionHttp
       .establish()
-      .pipe(takeUntil(this.ended))
-      .subscribe({
-        next: (session) => this.adopt(session),
-        error: (error: unknown) => {
-          if (!this.endIfRejected(error)) this.stateSignal.set('setupError');
-        },
-      });
+      .pipe(
+        tap({
+          next: (session) => this.adopt(session),
+          error: (error: unknown) => this.endIfUnauthorized(error),
+        }),
+        takeUntil(this.ended),
+      )
+      .subscribe({ error: () => this.stateSignal.set('setupError') });
   }
 
   // Takes the deadline from a session response the backend just gave.
@@ -198,29 +196,39 @@ export class SessionCoordinator implements OnDestroy {
   private checkStatus(): void {
     this.statusCheckFailedSignal.set(false);
     this.statusCheck = this.sessionHttp
-      .observe()
-      .pipe(timeout(REQUEST_TIMEOUT_MS), takeUntil(this.ended))
-      .subscribe({
-        next: (session) => this.adopt(session),
-        error: (error: unknown) => {
-          if (!this.endIfRejected(error)) this.statusCheckFailedSignal.set(true);
-        },
-      });
+      .getStatus()
+      .pipe(this.applyAnswer())
+      .subscribe({ error: () => this.statusCheckFailedSignal.set(true) });
   }
 
-  // A coded 401 is the backend's word that this session is over; only a new login can start another one.
-  private endIfRejected(error: unknown): boolean {
-    if (!(error instanceof HttpErrorResponse) || error.status !== 401) return false;
+  // Applies the backend's answer about a running session. Errors reach the caller only while the session goes on.
+  private applyAnswer(): MonoTypeOperatorFunction<ConfirmedSession> {
+    return (request) =>
+      request.pipe(
+        timeout(REQUEST_TIMEOUT_MS),
+        tap({
+          next: (session) => this.adopt(session),
+          error: (error: unknown) => {
+            if (!this.isAwaitingRenewal(error)) this.endIfUnauthorized(error);
+          },
+        }),
+        takeUntil(this.ended),
+      );
+  }
 
-    const code: unknown = error.error?.code;
-    if (!isSessionRejectionCode(code)) return false;
-
-    this.end(REJECTION_REASONS[code]);
-    return true;
+  // After sleep the access token can expire before the OIDC library renews it, and Cognito then refuses it without
+  // a code. That says nothing about the login while the library still holds credentials to renew. It drops them
+  // when a renewal fails for good, and from then on no request can succeed.
+  private isAwaitingRenewal(error: unknown): boolean {
+    return (
+      error instanceof HttpErrorResponse &&
+      !error.error?.code &&
+      this.oidcSecurityService.authenticated().isAuthenticated
+    );
   }
 
   // The one teardown every logout runs. Nothing brings a terminated tab back.
-  private end(reason: LogoutReason | null): void {
+  private end(reason?: LogoutReason): void {
     if (this.state() === 'terminating') return;
 
     this.stateSignal.set('terminating');

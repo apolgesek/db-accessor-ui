@@ -62,7 +62,9 @@ export class App implements OnDestroy {
   latestNotifications = computed(() => this.notifications().slice(0, 5));
   sessionState = this.sessionCoordinator.state;
   // The page is covered and disabled: the session is unconfirmed, or already ended.
-  isCovered = computed(() => this.sessionState() === 'locked' || this.sessionState() === 'terminating');
+  isCovered = computed(
+    () => this.sessionState() === 'locked' || this.sessionState() === 'terminating',
+  );
   storageBlocked = this.sessionCoordinator.storageBlocked;
 
   constructor() {
