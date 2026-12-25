@@ -133,7 +133,7 @@
               nzDescription="The service could not confirm your sign-in. Try again in a moment."
               [nzAction]="sessionRetry"
             />
-          } @else if (isLoading() && skeletonType) {
+          } @else if (isAuthenticated && isLoading() && skeletonType) {
             @switch (skeletonType) {
               @case (1) {
                 <app-loading-skeleton-table></app-loading-skeleton-table>

@@ -331,6 +331,25 @@ describe('application shell browser login session', () => {
     });
   }
 
+  it('shows no page skeleton while the login page loads for a signed-out user', async () => {
+    setUp();
+    checkAuth.and.returnValue(of({ isAuthenticated: false, userData: null }));
+    let finishLoading!: (page: typeof Login) => void;
+    const loginPage = new Promise<typeof Login>((resolve) => (finishLoading = resolve));
+    router.resetConfig([{ path: 'login', loadComponent: () => loginPage }]);
+
+    await startApp('/login');
+
+    const shell = fixture.nativeElement as HTMLElement;
+    expect(shell.querySelector('app-login')).toBeNull();
+    expect(shell.querySelector('app-loading-skeleton-table, app-loading-skeleton-default')).toBeNull();
+
+    finishLoading(Login);
+    await settle();
+
+    expect(shell.querySelector('app-login')).not.toBeNull();
+  });
+
   describe('qualifying activity', () => {
     it('reports the first keydown immediately with an empty body', async () => {
       await startActiveSession();
