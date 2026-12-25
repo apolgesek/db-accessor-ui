@@ -17,7 +17,8 @@ import { RouterEventsService } from './core/services/router-events.service';
 import { LoadingSkeletonDefault } from './core/components/loading-skeleton-default/loading-skeleton-default';
 import { NotificationService } from './core/services/notification.service';
 import { LastSignedInAccountService } from './auth/last-signed-in-account.service';
-import { LogoutService } from './core/services/logout.service';
+import { SessionLock } from './core/components/session-lock/session-lock';
+import { SessionWarning } from './core/components/session-warning/session-warning';
 import { SessionCoordinator } from './core/services/session-coordinator';
 import { ActivityReporter } from './core/services/activity-reporter';
 
@@ -38,6 +39,8 @@ import { ActivityReporter } from './core/services/activity-reporter';
     NzAlertModule,
     LoadingSkeletonTable,
     LoadingSkeletonDefault,
+    SessionLock,
+    SessionWarning,
   ],
   templateUrl: './app.html',
   styleUrl: './app.scss',
@@ -49,7 +52,6 @@ export class App implements OnDestroy {
   private readonly routerEventsService = inject(RouterEventsService);
   private readonly notificationService = inject(NotificationService);
   private readonly lastSignedInAccountService = inject(LastSignedInAccountService);
-  private readonly logoutService = inject(LogoutService);
   private readonly sessionCoordinator = inject(SessionCoordinator);
   private readonly activityReporter = inject(ActivityReporter);
 
@@ -59,6 +61,10 @@ export class App implements OnDestroy {
   notificationCount = this.notificationService.notificationCount;
   latestNotifications = computed(() => this.notifications().slice(0, 5));
   sessionState = this.sessionCoordinator.state;
+  // The page is covered and disabled: the session is unconfirmed, or already ended.
+  isCovered = computed(
+    () => this.sessionState() === 'locked' || this.sessionState() === 'terminating',
+  );
   storageBlocked = this.sessionCoordinator.storageBlocked;
 
   constructor() {
@@ -66,7 +72,7 @@ export class App implements OnDestroy {
 
     // Notifications start only once the backend confirms the browser login session.
     effect(() => {
-      if (this.sessionState() === 'active') {
+      if (this.sessionCoordinator.sessionId()) {
         untracked(() => {
           this.notificationService.loadNotifications();
           this.notificationService.connect();
@@ -109,6 +115,6 @@ export class App implements OnDestroy {
   }
 
   logout(): void {
-    this.logoutService.logout();
+    this.sessionCoordinator.logout();
   }
 }

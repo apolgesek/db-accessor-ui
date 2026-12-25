@@ -1,4 +1,4 @@
-<nz-layout class="app">
+<nz-layout class="app" [attr.inert]="isCovered() ? '' : null">
   @if (isAuthenticated) {
     <nz-sider
       class="app__menu-sidebar"
@@ -111,7 +111,7 @@
             <nz-icon nzType="user"></nz-icon>
             <span class="app__username" [ngClass]="{ admin: isAdmin }">{{ username }}</span>
           </div>
-          <button nz-button nzType="default" (click)="logout()">Logout</button>
+          <button class="app__logout" nz-button nzType="default" (click)="logout()">Logout</button>
         </div>
       }
       <div class="app__outer-content">
@@ -133,7 +133,7 @@
               nzDescription="The service could not confirm your sign-in. Try again in a moment."
               [nzAction]="sessionRetry"
             />
-          } @else if (isLoading() && skeletonType) {
+          } @else if (isAuthenticated && isLoading() && skeletonType) {
             @switch (skeletonType) {
               @case (1) {
                 <app-loading-skeleton-table></app-loading-skeleton-table>
@@ -142,7 +142,7 @@
                 <app-loading-skeleton-default></app-loading-skeleton-default>
               }
             }
-          } @else {
+          } @else if (sessionState() !== 'terminating') {
             <router-outlet></router-outlet>
           }
           <ng-template #sessionRetry>
@@ -155,3 +155,8 @@
     </nz-content>
   </nz-layout>
 </nz-layout>
+
+<app-session-warning />
+@if (isCovered()) {
+  <app-session-lock />
+}

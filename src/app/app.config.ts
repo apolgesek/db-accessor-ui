@@ -27,6 +27,7 @@ import { LocalStorageService } from './auth/local-storage.service';
 import { AppAuthConfig, ConfigService } from './core';
 import { startApplication } from './core/app-startup';
 import { BASE_URL } from './core/base-url';
+import { sessionInterceptor } from './core/session.interceptor';
 import { icons } from './icons-provider';
 import { toObservable } from '@angular/core/rxjs-interop';
 import { RouterEventsService } from './core/services/router-events.service';
@@ -85,7 +86,8 @@ export const appConfig: ApplicationConfig = {
       inject(RouterEventsService);
     }),
     provideAppInitializer(startApplication),
-    provideHttpClient(withInterceptors([authInterceptor()])),
+    // The session interceptor runs first, so a held request gets the access token current when it is sent.
+    provideHttpClient(withInterceptors([sessionInterceptor, authInterceptor()])),
     provideAuth({
       loader: {
         provide: StsConfigLoader,

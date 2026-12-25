@@ -1,0 +1,20 @@
+<div class="session-lock" role="alertdialog" aria-modal="true" aria-label="Session locked">
+  @if (signingOut()) {
+    <nz-spin nzSimple nzTip="Signing out…" />
+  } @else if (checkFailed()) {
+    <nz-alert
+      nzType="warning"
+      nzShowIcon
+      nzMessage="Your session could not be confirmed"
+      nzDescription="This tab is locked until the service confirms you are still signed in. Your unsaved changes are kept for now. Check your connection and try again."
+      [nzAction]="retryAction"
+    />
+  } @else {
+    <nz-spin nzSimple nzTip="Checking whether your session is still active…" />
+  }
+  <ng-template #retryAction>
+    <button class="session-lock__retry" nz-button nzType="primary" type="button" (click)="retry()">
+      Retry
+    </button>
+  </ng-template>
+</div>

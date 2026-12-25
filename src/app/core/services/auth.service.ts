@@ -32,4 +32,11 @@ export class AuthService {
     this.email = userData?.email ?? idTokenPayload?.email ?? null;
     this.appRoles = idTokenPayload?.['cognito:groups'] || [];
   }
+
+  clear(): void {
+    this.isAuthenticated = false;
+    this.username = null;
+    this.email = null;
+    this.appRoles = [];
+  }
 }

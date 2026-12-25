@@ -6,6 +6,9 @@ export type SessionSnapshot = {
   revision: number;
 };
 
+// A snapshot with its idle deadline on this browser's own clock (Unix ms).
+export type ConfirmedSession = SessionSnapshot & { localDeadline: number };
+
 export const SESSION_REJECTION_CODES = [
   'SESSION_REQUIRED',
   'SESSION_EXPIRED',

@@ -1,4 +1,7 @@
 <div class="login">
+  @if (logoutMessage) {
+    <nz-alert class="login__logout-reason" nzType="info" nzShowIcon [nzMessage]="logoutMessage" />
+  }
   <nz-card class="login__account-card">
     <h2 nz-typography>4eyesdb</h2>
     @if (lastSignedInAccount(); as account) {

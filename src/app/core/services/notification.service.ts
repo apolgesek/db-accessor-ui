@@ -163,6 +163,13 @@ export class NotificationService {
     this.socketSubscription = undefined;
   }
 
+  // The session ended: nothing it loaded may stay visible.
+  reset(): void {
+    this.closeConnection();
+    this.notificationState.set([]);
+    this.unreadNotificationCountState.set(0);
+  }
+
   private openConnection(token: string): void {
     const webSocketUrl = this.configService.webSocketUrl();
     if (!webSocketUrl) return;

@@ -15,6 +15,6 @@ export const canMatchAuthenticated: CanMatchFn = () => {
 
   // Protected routes and their resolvers wait until the backend confirms the browser login session.
   return inject(SessionCoordinator)
-    .whenActive()
+    .whenUsable()
     .then(() => true);
 };
