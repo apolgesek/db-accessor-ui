@@ -209,6 +209,40 @@ describe('application shell browser login session', () => {
     expect(text()).not.toContain('My requests');
   });
 
+  for (const { name, data, skeleton } of [
+    { name: 'table', data: {}, skeleton: 'app-loading-skeleton-table' },
+    { name: 'default', data: { skeleton: 2 }, skeleton: 'app-loading-skeleton-default' },
+  ]) {
+    it(`shows the ${name} skeleton while a route resolves its data, then the page`, async () => {
+      setUp();
+      const routeData = new Subject<string>();
+      router.resetConfig([
+        ...router.config,
+        { path: 'slow', component: ProtectedPage, data, resolve: { items: () => routeData } },
+      ]);
+      await startAndOpenProtectedRoute();
+      http.expectOne(`${API}/session`).flush(snapshot, { status: 201, statusText: 'Created' });
+      await settle();
+      http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+      const shell = fixture.nativeElement as HTMLElement;
+      expect(shell.querySelector(skeleton)).toBeNull();
+
+      void router.navigateByUrl('/slow');
+      await settle();
+
+      expect(shell.querySelector(skeleton)).not.toBeNull();
+      expect(shell.querySelector('.protected-page')).toBeNull();
+
+      routeData.next('items');
+      routeData.complete();
+      await settle();
+
+      expect(router.url).toBe('/slow');
+      expect(shell.querySelector(skeleton)).toBeNull();
+      expect(shell.querySelector('.protected-page')).not.toBeNull();
+    });
+  }
+
   describe('qualifying activity', () => {
     const activityUrl = `${API}/session/activity`;
 
