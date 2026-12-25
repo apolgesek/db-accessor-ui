@@ -18,8 +18,10 @@ export class SessionLock implements OnDestroy {
   // Feature modals, drawers, and dropdowns render here, outside the shell element.
   private readonly overlayContainer = inject(OverlayContainer).getContainerElement();
 
-  signingOut = computed(() => this.sessionCoordinator.state() === 'terminating');
+  terminating = computed(() => this.sessionCoordinator.state() === 'terminating');
+  switchingLogin = this.sessionCoordinator.switchingLogin;
   checkFailed = this.sessionCoordinator.statusCheckFailed;
+  storageBlocked = this.sessionCoordinator.storageBlocked;
 
   constructor() {
     this.overlayContainer.inert = true;

@@ -11,13 +11,21 @@ import {
   tap,
   timeout,
 } from 'rxjs';
-import { ConfirmedSession, isSessionRejectionCode, SessionRejectionCode } from '../models';
+import {
+  ConfirmedSession,
+  isSessionRejectionCode,
+  SessionRejectionCode,
+  SharedDeadline,
+  SharedEnding,
+  SharedSession,
+} from '../models';
 import { PAGE_RELOAD } from '../page-reload';
 import { SHARED_STORAGE } from '../shared-storage';
 import { ConfigService } from './config.service';
 import { LogoutReason, LogoutReasonService } from './logout-reason.service';
 import { LogoutService } from './logout.service';
 import { SessionHttp } from './session-http';
+import { SharedSessionService } from './shared-session.service';
 
 export type SessionState =
   'bootstrapping' | 'setupError' | 'active' | 'warning' | 'locked' | 'terminating' | 'signedOut';
@@ -32,14 +40,30 @@ const REJECTION_REASONS: Record<SessionRejectionCode, LogoutReason> = {
   LOGIN_REQUIRED: 'session-ended',
 };
 
+const SHARED_ENDINGS_BY_REASON: Record<LogoutReason, SharedEnding> = {
+  inactivity: 'timeout',
+  'signed-out': 'logout',
+  'session-ended': 'session-ended',
+  'login-expired': 'login-expired',
+};
+
+const REASONS_BY_SHARED_ENDING: Record<SharedEnding, LogoutReason> = {
+  timeout: 'inactivity',
+  logout: 'signed-out',
+  'session-ended': 'session-ended',
+  'login-expired': 'login-expired',
+};
+
 // One per tab. Establishes the browser login session at startup, and follows the idle deadline from the latest
 // session response: warns during its final two minutes and locks the tab when it passes. The local deadline only
-// decides when to ask; the backend decides whether the session expired.
+// decides when to ask; the backend decides whether the session expired. Deadlines and logouts are shared with the
+// other tabs of the browser through one stored record.
 @Injectable({
   providedIn: 'root',
 })
 export class SessionCoordinator implements OnDestroy {
   private readonly sessionHttp = inject(SessionHttp);
+  private readonly sharedSession = inject(SharedSessionService);
   private readonly storage = inject(SHARED_STORAGE);
   private readonly configService = inject(ConfigService);
   private readonly logoutService = inject(LogoutService);
@@ -53,18 +77,24 @@ export class SessionCoordinator implements OnDestroy {
   private readonly sessionIdSignal = signal<string | null>(null);
   private readonly endedSubject = new ReplaySubject<void>(1);
   private readonly statusCheckFailedSignal = signal(false);
+  private readonly switchingLoginSignal = signal(false);
   private usableWaiters: (() => void)[] = [];
-  private localDeadline = 0;
+  private deadline: SharedDeadline | null = null;
   private deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   private statusCheck: Subscription | undefined;
+  private readonly otherTabs = this.sharedSession.changedElsewhere.subscribe(() =>
+    this.followSharedSession(),
+  );
 
   readonly state = this.stateSignal.asReadonly();
   readonly storageBlocked = this.storageBlockedSignal.asReadonly();
   readonly remainingMs = this.remainingMsSignal.asReadonly();
   // Set once per confirmed session, unlike `state`, which also changes with every warning.
   readonly sessionId = this.sessionIdSignal.asReadonly();
-  // Locked tab: the backend could not be asked, so Retry is offered.
+  // Locked tab: the session could not be confirmed, or not shared with the other tabs, so Retry is offered.
   readonly statusCheckFailed = this.statusCheckFailedSignal.asReadonly();
+  // Terminating tab: it restarts as a newer login rather than signing out.
+  readonly switchingLogin = this.switchingLoginSignal.asReadonly();
   // Emits once the session is over, also to late subscribers. In-flight work for the session stops here.
   readonly ended = this.endedSubject.asObservable();
   // Subscribing sends one qualifying-activity report, or joins the one in flight. Only an accepted report moves the
@@ -74,6 +104,7 @@ export class SessionCoordinator implements OnDestroy {
   ngOnDestroy(): void {
     clearTimeout(this.deadlineTimer);
     this.statusCheck?.unsubscribe();
+    this.otherTabs.unsubscribe();
   }
 
   // Called before the OIDC login is checked, since OIDC keeps its state in the same storage. Without shared
@@ -157,18 +188,96 @@ export class SessionCoordinator implements OnDestroy {
       .subscribe({ error: () => this.stateSignal.set('setupError') });
   }
 
-  // Takes the deadline from a session response the backend just gave.
+  // Takes the deadline from a session response the backend just gave, unless a later state is already known: other
+  // tabs extend the same session, and answers can arrive out of order.
   private adopt(session: ConfirmedSession): void {
     this.statusCheck?.unsubscribe();
-    this.sessionIdSignal.set(session.sessionId);
-    this.localDeadline = session.localDeadline;
+    const { sessionId, localDeadline, revision } = session;
+    // Requests carry the credentials in shared storage, which a newer login may have replaced.
+    if (this.deadline && this.deadline.sessionId !== sessionId) {
+      this.switchToNewerLogin();
+      return;
+    }
+
+    let shared = this.sharedSession.read();
+    // A tab that is starting takes over from the record of an earlier login.
+    if (!this.deadline && shared?.sessionId !== sessionId) shared = null;
+    if (this.yieldToOtherTab(shared, sessionId)) return;
+
+    let latest: SharedDeadline = { sessionId, localDeadline, revision };
+    for (const known of [this.deadline, shared]) {
+      if (known && !('ended' in known) && known.revision > latest.revision) latest = known;
+    }
+    if (!this.sharedSession.write(latest)) {
+      this.withholdSession();
+      return;
+    }
+    this.storageBlockedSignal.set(false);
+    this.deadline = latest;
+    this.sessionIdSignal.set(sessionId);
     this.followDeadline();
+  }
+
+  // Shared storage stopped working, so this tab would miss what the others do. A running session is locked, which
+  // keeps the page; one that is only starting has nothing to keep.
+  private withholdSession(): void {
+    this.storageBlockedSignal.set(true);
+    if (!this.deadline) {
+      this.stateSignal.set('setupError');
+      return;
+    }
+    clearTimeout(this.deadlineTimer);
+    this.stateSignal.set('locked');
+    this.statusCheckFailedSignal.set(true);
+  }
+
+  // Another tab changed the shared record. A tab that is still starting learns its session from the backend.
+  private followSharedSession(): void {
+    if (!this.deadline) return;
+
+    const shared = this.sharedSession.read();
+    if (!shared) {
+      this.checkStatus();
+      return;
+    }
+    if (this.yieldToOtherTab(shared, this.deadline.sessionId)) return;
+    if ('ended' in shared || shared.revision <= this.deadline.revision) return;
+
+    this.deadline = shared;
+    // Only the backend's answer unlocks a tab.
+    if (this.isUsable()) this.followDeadline();
+    else this.checkStatus();
+  }
+
+  // Gives way when another tab already ended this session or signed in anew, and returns whether it did. Checked
+  // before acting on any response too, since one can arrive before the browser reports the other tab's change.
+  private yieldToOtherTab(shared: SharedSession | null, sessionId: string): boolean {
+    if (!shared) return false;
+
+    if (shared.sessionId !== sessionId) {
+      this.switchToNewerLogin();
+      return true;
+    }
+    if (!('ended' in shared)) return false;
+
+    this.tearDown();
+    this.logoutService.logout(REASONS_BY_SHARED_ENDING[shared.ended]);
+    return true;
+  }
+
+  // The newer login owns the shared credentials now, so they stay untouched. Reloading discards everything that
+  // belongs to the older login and starts the tab with the newer one.
+  private switchToNewerLogin(): void {
+    this.switchingLoginSignal.set(true);
+    this.tearDown();
+    this.logoutService.clearProtectedState();
+    this.reloadPage();
   }
 
   // Recomputes the remaining time from the wall clock, since timers are suspended while the computer sleeps.
   private followDeadline(): void {
     clearTimeout(this.deadlineTimer);
-    const remaining = this.localDeadline - Date.now();
+    const remaining = (this.deadline?.localDeadline ?? 0) - Date.now();
     this.remainingMsSignal.set(Math.max(0, remaining));
 
     if (remaining <= 0) {
@@ -193,7 +302,10 @@ export class SessionCoordinator implements OnDestroy {
     this.checkStatus();
   }
 
+  // Asks once at a time. While the tab is usable its known deadline stands until the answer arrives.
   private checkStatus(): void {
+    if (this.statusCheck && !this.statusCheck.closed) return;
+
     this.statusCheckFailedSignal.set(false);
     this.statusCheck = this.sessionHttp
       .getStatus()
@@ -227,16 +339,32 @@ export class SessionCoordinator implements OnDestroy {
     );
   }
 
-  // The one teardown every logout runs. Nothing brings a terminated tab back.
+  // Ends the session in this tab and, through the shared record, in every other tab.
   private end(reason?: LogoutReason): void {
     if (this.state() === 'terminating') return;
 
+    const sessionId = this.deadline?.sessionId;
+    if (sessionId) {
+      if (this.yieldToOtherTab(this.sharedSession.read(), sessionId)) return;
+
+      // Without a reason the user signed out here, which this tab need not explain but the others do.
+      this.sharedSession.write({
+        sessionId,
+        ended: reason ? SHARED_ENDINGS_BY_REASON[reason] : 'logout',
+      });
+    }
+    this.tearDown();
+    this.logoutService.logout(reason);
+  }
+
+  // Stops everything that runs for the session. Nothing brings a terminated tab back.
+  private tearDown(): void {
     this.stateSignal.set('terminating');
     clearTimeout(this.deadlineTimer);
+    this.deadline = null;
     this.endedSubject.next();
     this.sessionIdSignal.set(null);
     this.remainingMsSignal.set(null);
-    this.logoutService.logout(reason);
   }
 
   private isStorageAvailable(): boolean {

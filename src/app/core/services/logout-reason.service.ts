@@ -1,5 +1,5 @@
 import { inject, Injectable } from '@angular/core';
-import { SHARED_STORAGE } from '../shared-storage';
+import { TAB_STORAGE } from '../tab-storage';
 import { ConfigService } from './config.service';
 
 export const LOGOUT_REASONS = [
@@ -11,12 +11,13 @@ export const LOGOUT_REASONS = [
 
 export type LogoutReason = (typeof LOGOUT_REASONS)[number];
 
-// Carries why a session ended across the Cognito logout redirect to the login page, which shows it once.
+// Carries why a session ended across the Cognito logout redirect to the login page, which shows it once. Kept per
+// tab: a logout ends every tab of the session, and each of them explains it.
 @Injectable({
   providedIn: 'root',
 })
 export class LogoutReasonService {
-  private readonly storage = inject(SHARED_STORAGE);
+  private readonly storage = inject(TAB_STORAGE);
   private readonly configService = inject(ConfigService);
 
   // Returns the stored reason and forgets it, so a reload or a new tab does not explain an old logout again.
