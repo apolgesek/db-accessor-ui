@@ -1,0 +1,35 @@
+import { OverlayContainer } from '@angular/cdk/overlay';
+import { Component, computed, inject, OnDestroy } from '@angular/core';
+import { NzAlertModule } from 'ng-zorro-antd/alert';
+import { NzButtonModule } from 'ng-zorro-antd/button';
+import { NzSpinModule } from 'ng-zorro-antd/spin';
+import { SessionCoordinator } from '../../services/session-coordinator';
+
+// Covers a tab whose session is unconfirmed or over. In a locked tab the routed page stays mounted underneath, so
+// its form values survive if the session turns out to be active.
+@Component({
+  selector: 'app-session-lock',
+  imports: [NzAlertModule, NzButtonModule, NzSpinModule],
+  templateUrl: './session-lock.html',
+  styleUrl: './session-lock.scss',
+})
+export class SessionLock implements OnDestroy {
+  private readonly sessionCoordinator = inject(SessionCoordinator);
+  // Feature modals, drawers, and dropdowns render here, outside the shell element.
+  private readonly overlayContainer = inject(OverlayContainer).getContainerElement();
+
+  signingOut = computed(() => this.sessionCoordinator.state() === 'terminating');
+  checkFailed = this.sessionCoordinator.statusCheckFailed;
+
+  constructor() {
+    this.overlayContainer.inert = true;
+  }
+
+  retry(): void {
+    this.sessionCoordinator.retry();
+  }
+
+  ngOnDestroy(): void {
+    this.overlayContainer.inert = false;
+  }
+}

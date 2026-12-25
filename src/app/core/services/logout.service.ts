@@ -1,25 +1,34 @@
 import { inject, Injectable } from '@angular/core';
 import { OidcSecurityService } from 'angular-auth-oidc-client';
+import { PAGE_NAVIGATION } from '../page-navigation';
+import { AuthService } from './auth.service';
 import { ConfigService } from './config.service';
+import { LogoutReason, LogoutReasonService } from './logout-reason.service';
 import { NotificationService } from './notification.service';
 
 @Injectable({
   providedIn: 'root',
 })
 export class LogoutService {
+  private readonly authService = inject(AuthService);
   private readonly configService = inject(ConfigService);
+  private readonly logoutReasonService = inject(LogoutReasonService);
   private readonly notificationService = inject(NotificationService);
   private readonly oidcSecurityService = inject(OidcSecurityService);
+  private readonly navigate = inject(PAGE_NAVIGATION);
 
-  // Clears local credentials and redirects through the Cognito logout to the login page.
-  logout(): void {
+  // Clears protected state and local credentials, then redirects through the Cognito logout to the login page,
+  // which explains the reason when there is one.
+  logout(reason: LogoutReason | null): void {
     const auth = this.configService.auth();
 
-    this.notificationService.closeConnection();
+    this.notificationService.reset();
+    this.authService.clear();
     this.oidcSecurityService.logoffLocal();
+    this.logoutReasonService.set(reason);
 
     if (!auth?.clientId || !auth.authority) {
-      window.location.assign(window.location.origin);
+      this.navigate(window.location.origin);
       return;
     }
 
@@ -28,6 +37,6 @@ export class LogoutService {
     logoutUrl.searchParams.set('client_id', auth.clientId);
     logoutUrl.searchParams.set('logout_uri', `${window.location.origin}/login`);
 
-    window.location.assign(logoutUrl.toString());
+    this.navigate(logoutUrl.toString());
   }
 }

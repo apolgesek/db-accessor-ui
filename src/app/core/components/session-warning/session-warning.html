@@ -1,0 +1,39 @@
+<nz-modal
+  nzTitle="Your session is about to expire"
+  nzWrapClassName="session-warning"
+  [nzVisible]="visible()"
+  [nzClosable]="false"
+  [nzMaskClosable]="false"
+  [nzKeyboard]="false"
+  [nzCloseOnNavigation]="false"
+  [nzFooter]="footer"
+>
+  <ng-container *nzModalContent>
+    <p>
+      You will be signed out in
+      <strong class="session-warning__countdown" role="timer">{{ countdown() }}</strong>
+      because of inactivity.
+    </p>
+    <p>If you are signed out, unsaved changes will be lost.</p>
+    @if (continueFailed()) {
+      <nz-alert
+        nzType="error"
+        nzShowIcon
+        nzMessage="Your session could not be extended"
+        nzDescription="The remaining time has not changed. Check your connection and try again."
+      />
+    }
+  </ng-container>
+  <ng-template #footer>
+    <button
+      class="session-warning__continue"
+      nz-button
+      nzType="primary"
+      type="button"
+      [nzLoading]="continuing()"
+      (click)="continue()"
+    >
+      Continue
+    </button>
+  </ng-template>
+</nz-modal>

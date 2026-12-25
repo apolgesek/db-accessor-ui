@@ -6,6 +6,11 @@
   min-height: 280px;
 }
 
+.login__logout-reason {
+  width: min(360px, 100%);
+  margin-bottom: 1rem;
+}
+
 .login__account-card {
   width: min(360px, 100%);
   text-align: center;
