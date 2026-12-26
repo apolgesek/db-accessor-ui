@@ -1,11 +1,12 @@
 import { HttpErrorResponse, HttpInterceptorFn, HttpRequest } from '@angular/common/http';
 import { inject, Injector } from '@angular/core';
-import { from, switchMap, takeUntil, tap } from 'rxjs';
+import { filter, switchMap, takeUntil, tap } from 'rxjs';
 import { ConfigService } from './services/config.service';
 import { SessionCoordinator } from './services/session-coordinator';
 
 // Business requests run only while the browser login session is usable: a locked tab holds them until it resumes,
-// and a logout cancels them. Rejections by the backend, and of the refresh token, are passed to the coordinator.
+// and a logout cancels them. An answer is dropped when its session is no longer current, which another tab can have
+// decided. Rejections by the backend, and of the refresh token, are passed to the coordinator.
 export const sessionInterceptor: HttpInterceptorFn = (req, next) => {
   const injector = inject(Injector);
 
@@ -27,12 +28,16 @@ export const sessionInterceptor: HttpInterceptorFn = (req, next) => {
 
   // Resolved only here: the coordinator reads BASE_URL, which is not known until config.json has loaded.
   const sessionCoordinator = injector.get(SessionCoordinator);
-  const response$ = sessionCoordinator.isUsable()
-    ? next(req)
-    : from(sessionCoordinator.whenUsable()).pipe(switchMap(() => next(req)));
-
-  return response$.pipe(
-    tap({ error: (error: unknown) => sessionCoordinator.endIfUnauthorized(error) }),
+  return sessionCoordinator.readyForRequests().pipe(
+    // Checked before sending too: the request would carry the credentials of a newer login.
+    filter(() => sessionCoordinator.isCurrent()),
+    switchMap(() => next(req)),
+    filter(() => sessionCoordinator.isCurrent()),
+    tap({
+      error: (error: unknown) => {
+        if (sessionCoordinator.isCurrent()) sessionCoordinator.endIfUnauthorized(error);
+      },
+    }),
     takeUntil(sessionCoordinator.ended),
   );
 };

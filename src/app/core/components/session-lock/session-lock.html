@@ -1,4 +1,10 @@
-<div class="session-lock" role="alertdialog" aria-modal="true" aria-label="Session locked">
+<div
+  class="session-lock"
+  [class.session-lock--returning]="returning"
+  role="alertdialog"
+  aria-modal="true"
+  aria-label="Session locked"
+>
   @if (switchingLogin()) {
     <nz-spin nzSimple nzTip="Switching to your latest sign-in…" />
   } @else if (terminating()) {

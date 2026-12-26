@@ -4,6 +4,7 @@ import { OidcSecurityService } from 'angular-auth-oidc-client';
 import {
   catchError,
   defer,
+  from,
   lastValueFrom,
   map,
   MonoTypeOperatorFunction,
@@ -28,6 +29,7 @@ import {
   SharedSession,
 } from '../models';
 import { PAGE_RELOAD } from '../page-reload';
+import { PAGE_RESUMED, PageResume } from '../page-resumed';
 import { LogoutReason, LogoutReasonService } from './logout-reason.service';
 import { LogoutService } from './logout.service';
 import { SessionHttp } from './session-http';
@@ -104,6 +106,7 @@ export class SessionCoordinator implements OnDestroy {
   private readonly otherTabsSubscription = this.sharedSession.changedElsewhere.subscribe(() =>
     this.followSharedSession(),
   );
+  private readonly resumeSubscription = inject(PAGE_RESUMED).subscribe((resume) => this.reconcile(resume));
 
   readonly state = this.stateSignal.asReadonly();
   readonly storageBlocked = this.storageBlockedSignal.asReadonly();
@@ -124,6 +127,7 @@ export class SessionCoordinator implements OnDestroy {
     clearTimeout(this.deadlineTimer);
     this.statusCheck?.unsubscribe();
     this.otherTabsSubscription.unsubscribe();
+    this.resumeSubscription.unsubscribe();
   }
 
   // Called before the OIDC login is checked, since OIDC keeps its state in the same storage. Without shared
@@ -191,8 +195,26 @@ export class SessionCoordinator implements OnDestroy {
     this.end('login-expired');
   }
 
+  // Reads the clock too: after sleep the deadline can be over before the timer that locks the tab runs.
   isUsable(): boolean {
-    return this.state() === 'active' || this.state() === 'warning';
+    return (
+      (this.state() === 'active' || this.state() === 'warning') &&
+      Date.now() < (this.deadline?.localDeadline ?? 0)
+    );
+  }
+
+  // Whether work done for this tab's session still counts. Ends the tab's session first when another tab already
+  // did, or signed in anew: the browser can deliver an answer or a socket event before it reports that.
+  isCurrent(): boolean {
+    return !this.yieldToOtherTab() && this.state() !== 'terminating';
+  }
+
+  // Emits once a business request can be sent: the session is usable, and the access token has not expired, as the
+  // refusal of an expired one cannot be told from the end of the login. Synchronously when both already hold.
+  readyForRequests(): Observable<unknown> {
+    return this.isUsable()
+      ? this.tokenRenewed()
+      : from(this.whenUsable()).pipe(switchMap(() => this.tokenRenewed()));
   }
 
   whenUsable(): Promise<void> {
@@ -371,6 +393,22 @@ export class SessionCoordinator implements OnDestroy {
     this.zone.runOutsideAngular(() => {
       this.deadlineTimer = setTimeout(() => this.followDeadline(), remaining % 1_000 || 1_000);
     });
+  }
+
+  // The tab may have missed a logout, or an extension, while it was away. The session is confirmed before it can be
+  // used again; asking does not extend it.
+  private reconcile(resume: PageResume): void {
+    // The Back button brings back a page that already left for the login page, and nothing would move it on.
+    if (this.state() === 'terminating' && resume === 'restored') {
+      this.reloadPage();
+      return;
+    }
+    // Nothing to confirm yet, or no longer.
+    if (!this.deadline || this.yieldToOtherTab()) return;
+
+    clearTimeout(this.deadlineTimer);
+    this.remainingMsSignal.set(Math.max(0, this.deadline.localDeadline - Date.now()));
+    this.lock();
   }
 
   private lock(): void {
