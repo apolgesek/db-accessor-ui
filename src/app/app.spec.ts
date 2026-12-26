@@ -15,6 +15,7 @@ import { PAGE_NAVIGATION } from './core/page-navigation';
 import { PAGE_RELOAD } from './core/page-reload';
 import { sessionInterceptor } from './core/session.interceptor';
 import { SHARED_STORAGE } from './core/shared-storage';
+import { TAB_STORAGE } from './core/tab-storage';
 import { IS_USER_INPUT } from './core/user-input';
 import { WEB_SOCKET_FACTORY } from './core/web-socket-factory';
 import { icons } from './icons-provider';
@@ -30,6 +31,10 @@ const MINUTE = 60_000;
 const realSetTimeout = window.setTimeout;
 const snapshot = { sessionId: 'lineage-1', serverNow: 1_000, idleExpiresAt: 901_000, revision: 1 };
 const extended = { ...snapshot, revision: 2 };
+// Every login gets its own session ID.
+const newerLogin = { ...snapshot, sessionId: 'lineage-2' };
+// The localStorage key every tab of the browser shares.
+const SHARED_SESSION = 'test:session';
 
 const unavailable = (request: TestRequest) =>
   request.flush(
@@ -48,6 +53,15 @@ const unconfirmed: { name: string; fail: (request: TestRequest) => void }[] = [
   { name: 'the access token is still waiting for renewal', fail: uncoded401 },
 ];
 
+function newTabStorage(): Storage {
+  const items = new Map<string, string>();
+  return {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => void items.set(key, value),
+    removeItem: (key: string) => void items.delete(key),
+  } as Storage;
+}
+
 @Component({ template: '<p class="protected-page">My requests</p><input class="reason" />' })
 class ProtectedPage {}
 
@@ -63,6 +77,12 @@ describe('application shell browser login session', () => {
   let reloadPage: jasmine.Spy;
   let checkAuth: jasmine.Spy;
   let storage: Storage | null;
+  // The login whose credentials are in shared storage; null once a logout cleared them.
+  let credentialsOf: string | null;
+  // When the stored access token expires.
+  let tokenExpiresAt: number;
+  // Belongs to one tab and survives its page loads.
+  let tabStorage: Storage;
   let userInput: WeakSet<Event>;
   let sockets: Subject<unknown>[];
 
@@ -95,11 +115,13 @@ describe('application shell browser login session', () => {
             authenticated,
             getPayloadFromIdToken: () => of({}),
             getAccessToken: () => of('fake-access-token'),
+            getPayloadFromAccessToken: () => of(credentialsOf ? { origin_jti: credentialsOf, exp: tokenExpiresAt / 1_000 } : {}),
             getIdToken: () => of('fake-id-token'),
             logoffLocal,
           },
         },
         { provide: SHARED_STORAGE, useValue: storage },
+        { provide: TAB_STORAGE, useValue: tabStorage },
         {
           provide: WEB_SOCKET_FACTORY,
           useValue: (url: string) => {
@@ -151,6 +173,10 @@ describe('application shell browser login session', () => {
     await startAndOpenProtectedRoute();
     http.expectOne(`${API}/session`).flush(established, { status: 201, statusText: 'Created' });
     await settle();
+    answerNotifications();
+  }
+
+  function answerNotifications(): void {
     http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
   }
 
@@ -180,7 +206,7 @@ describe('application shell browser login session', () => {
   const reject = (request: TestRequest, code: string) =>
     request.flush({ message: 'Rejected', code }, { status: 401, statusText: 'Unauthorized' });
 
-  // The Cognito logout ends in a fresh page load on the login page, with only shared storage carried over.
+  // The Cognito logout ends in a fresh page load on the login page, with only browser storage carried over.
   async function returnToLoginPage(): Promise<string> {
     expect(navigateAway).toHaveBeenCalledOnceWith(COGNITO_LOGOUT);
     http.verify();
@@ -197,9 +223,22 @@ describe('application shell browser login session', () => {
 
   const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
 
+  const sharedSession = () => JSON.parse(window.localStorage.getItem(SHARED_SESSION) ?? 'null');
+
+  // Another tab writes to the shared storage, and the browser tells this tab.
+  async function otherTabStores(value: unknown): Promise<void> {
+    const newValue = typeof value === 'string' ? value : JSON.stringify(value);
+    window.localStorage.setItem(SHARED_SESSION, newValue);
+    window.dispatchEvent(new StorageEvent('storage', { key: SHARED_SESSION, newValue }));
+    await settle();
+  }
+
   beforeEach(() => {
     window.localStorage.clear();
     storage = window.localStorage;
+    tabStorage = newTabStorage();
+    credentialsOf = 'lineage-1';
+    tokenExpiresAt = Infinity;
     userInput = new WeakSet();
   });
 
@@ -223,7 +262,7 @@ describe('application shell browser login session', () => {
 
     expect(router.url).toBe('/my-requests');
     expect(text()).toContain('My requests');
-    http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+    answerNotifications();
     expect(socketUrls).toEqual(['wss://ws.test?token=fake-access-token']);
   });
 
@@ -252,7 +291,7 @@ describe('application shell browser login session', () => {
     await settle();
 
     expect(text()).toContain('My requests');
-    http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+    answerNotifications();
   });
 
   it('shows the setup error when the backend cannot be reached', async () => {
@@ -315,7 +354,7 @@ describe('application shell browser login session', () => {
       await startAndOpenProtectedRoute();
       http.expectOne(`${API}/session`).flush(snapshot, { status: 201, statusText: 'Created' });
       await settle();
-      http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+      answerNotifications();
       const shell = fixture.nativeElement as HTMLElement;
       expect(shell.querySelector(skeleton)).toBeNull();
 
@@ -447,7 +486,7 @@ describe('application shell browser login session', () => {
       http.expectNone(activityUrl);
       http.expectOne(`${API}/session`).flush(snapshot, { status: 201, statusText: 'Created' });
       await settle();
-      http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+      answerNotifications();
       http.expectNone(activityUrl);
     });
 
@@ -637,6 +676,70 @@ describe('application shell browser login session', () => {
       });
     }
 
+    // The access token can expire together with the session, and timers of a hidden tab run only once a minute.
+    describe('whose access token expired before the library renewed it', () => {
+      const status = { method: 'GET', url: `${API}/session` };
+      const renewToken = () => (tokenExpiresAt = Date.now() + 15 * MINUTE);
+
+      async function lockWithExpiredToken(): Promise<void> {
+        await startActiveSession();
+        tokenExpiresAt = Date.now() + 15 * MINUTE;
+        await passTime(15 * MINUTE);
+        http.expectNone(status);
+        expect(lock()!.textContent).toContain('Checking whether your session is still active');
+      }
+
+      it('asks once the token is renewed, and performs the timeout logout', async () => {
+        await lockWithExpiredToken();
+        await passTime(3_000);
+        http.expectNone(status);
+
+        renewToken();
+        await passTime(1_000);
+        reject(http.expectOne(status), 'SESSION_EXPIRED');
+
+        expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+      });
+
+      it('asks anyway when no renewal arrives within 10 seconds, and Retry waits for it again', async () => {
+        await lockWithExpiredToken();
+        await passTime(10_000);
+        uncoded401(http.expectOne(status));
+        await settle();
+        expect(lock()!.textContent).toContain('could not be confirmed');
+
+        click(retryButton()!);
+        await settle();
+        http.expectNone(status);
+        renewToken();
+        await passTime(1_000);
+        http.expectOne(status).flush(extended);
+        await settle();
+        expect(lock()).toBeNull();
+      });
+
+      it('stops waiting when the renewal fails and the credentials are dropped', async () => {
+        await lockWithExpiredToken();
+
+        credentialsOf = null;
+        authenticated.set({ isAuthenticated: false });
+        await passTime(1_000);
+        uncoded401(http.expectOne(status));
+
+        expect(await returnToLoginPage()).toContain('Your sign-in has expired');
+      });
+
+      it('sends nothing when another tab ends the session meanwhile', async () => {
+        await lockWithExpiredToken();
+
+        await otherTabStores({ sessionId: 'lineage-1', ended: 'timeout' });
+        renewToken();
+        await passTime(MINUTE);
+
+        expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+      });
+    });
+
     it('disables the page and does not report activity', async () => {
       const status = await lockAtDeadline();
 
@@ -820,6 +923,530 @@ describe('application shell browser login session', () => {
     });
   });
 
+  describe('tabs of one browser', () => {
+    it('shares the deadline of every accepted extension with the other tabs', async () => {
+      await startActiveSession();
+      const signedInAt = SIGN_IN.getTime();
+      expect(sharedSession()).toEqual({
+        sessionId: 'lineage-1',
+        localDeadline: signedInAt + 15 * MINUTE,
+        revision: 1,
+      });
+
+      await passTime(4 * MINUTE);
+      press();
+      http.expectOne(activityUrl).flush(extended);
+
+      expect(sharedSession()).toEqual({
+        sessionId: 'lineage-1',
+        localDeadline: signedInAt + 19 * MINUTE,
+        revision: 2,
+      });
+    });
+
+    it('closes the warning and takes the same deadline when another tab extends the session', async () => {
+      await startActiveSession();
+      await passTime(14 * MINUTE);
+      expect(countdown()).toBe('1:00');
+
+      const localDeadline = Date.now() + 15 * MINUTE;
+      await otherTabStores({ sessionId: 'lineage-1', localDeadline, revision: 2 });
+      await passTime(0);
+
+      expect(warning()).toBeNull();
+      expect(router.url).toBe('/my-requests');
+      await passTime(13 * MINUTE - 1);
+      expect(warning()).toBeNull();
+      await passTime(1);
+      expect(countdown()).toBe('2:00');
+    });
+
+    it('never takes a deadline from an older or equal revision', async () => {
+      await startActiveSession();
+      await passTime(14 * MINUTE);
+      press();
+      http.expectOne(activityUrl).flush(extended);
+      await passTime(0);
+
+      for (const revision of [1, 2]) {
+        await otherTabStores({ sessionId: 'lineage-1', localDeadline: Date.now() + MINUTE, revision });
+        expect(warning()).toBeNull();
+      }
+      await passTime(13 * MINUTE);
+      expect(countdown()).toBe('2:00');
+    });
+
+    it('keeps a deadline another tab already extended further when its own answer arrives late', async () => {
+      await startActiveSession();
+      await passTime(14 * MINUTE);
+      press();
+      const slow = http.expectOne(activityUrl);
+      const further = { sessionId: 'lineage-1', localDeadline: Date.now() + 15 * MINUTE, revision: 3 };
+      await otherTabStores(further);
+
+      slow.flush({ ...extended, idleExpiresAt: extended.serverNow + 14 * MINUTE });
+      await settle();
+
+      expect(sharedSession()).toEqual(further);
+      await passTime(13 * MINUTE - 1);
+      expect(warning()).toBeNull();
+      await passTime(1);
+      expect(countdown()).toBe('2:00');
+    });
+
+    it('takes a further extension from the shared record before the browser reports it', async () => {
+      await startActiveSession();
+      await passTime(14 * MINUTE);
+      press();
+      const further = { sessionId: 'lineage-1', localDeadline: Date.now() + 15 * MINUTE, revision: 3 };
+      window.localStorage.setItem(SHARED_SESSION, JSON.stringify(further));
+
+      http.expectOne(activityUrl).flush({ ...extended, idleExpiresAt: extended.serverNow + 14 * MINUTE });
+      await settle();
+
+      expect(sharedSession()).toEqual(further);
+      await passTime(13 * MINUTE - 1);
+      expect(warning()).toBeNull();
+    });
+
+    for (const { ended, message } of [
+      { ended: 'timeout', message: 'signed out because of inactivity' },
+      { ended: 'login-expired', message: 'Your sign-in has expired' },
+      { ended: 'logout', message: 'You have signed out' },
+      { ended: 'session-ended', message: 'Your session has ended' },
+    ]) {
+      it(`logs out when another tab ends the session with ${ended}, explaining it once`, async () => {
+        await startActiveSession();
+
+        await otherTabStores({ sessionId: 'lineage-1', ended });
+
+        expect(logoffLocal).toHaveBeenCalled();
+        expect(text()).not.toContain('My requests');
+        expect(await returnToLoginPage()).toContain(message);
+        expect(await loadLoginPage()).not.toContain(message);
+      });
+    }
+
+    it('explains a shared logout in every tab, whichever reaches the login page first', async () => {
+      await startActiveSession();
+      await otherTabStores({ sessionId: 'lineage-1', ended: 'timeout' });
+      expect(navigateAway).toHaveBeenCalledOnceWith(COGNITO_LOGOUT);
+      const thisTab = tabStorage;
+
+      tabStorage = newTabStorage();
+      expect(await loadLoginPage()).not.toContain('signed out because of inactivity');
+
+      tabStorage = thisTab;
+      expect(await loadLoginPage()).toContain('signed out because of inactivity');
+    });
+
+    for (const { name, ended, endSession } of [
+      {
+        name: 'the backend confirms the timeout',
+        ended: 'timeout',
+        endSession: async () => {
+          await passTime(15 * MINUTE);
+          reject(http.expectOne(`${API}/session`), 'SESSION_EXPIRED');
+        },
+      },
+      {
+        name: 'the login expires',
+        ended: 'login-expired',
+        endSession: async () => {
+          TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
+          uncoded401(http.expectOne(`${API}/request`));
+        },
+      },
+      {
+        name: 'the backend no longer knows the session',
+        ended: 'session-ended',
+        endSession: async () => {
+          press();
+          reject(http.expectOne(activityUrl), 'SESSION_REQUIRED');
+        },
+      },
+      { name: 'the user logs out', ended: 'logout', endSession: async () => clickLogout() },
+    ]) {
+      it(`ends the session for the other tabs when ${name}`, async () => {
+        await startActiveSession();
+
+        await endSession();
+
+        expect(navigateAway).toHaveBeenCalledOnceWith(COGNITO_LOGOUT);
+        expect(sharedSession()).toEqual({ sessionId: 'lineage-1', ended });
+      });
+    }
+
+    it('gives the reason of the tab that ended the session when a refusal arrives before that news', async () => {
+      await startActiveSession();
+      press();
+      window.localStorage.setItem(SHARED_SESSION, JSON.stringify({ sessionId: 'lineage-1', ended: 'timeout' }));
+
+      uncoded401(http.expectOne(`${API}/session/activity`));
+      TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
+      uncoded401(http.expectOne(`${API}/request`));
+
+      expect(sharedSession()).toEqual({ sessionId: 'lineage-1', ended: 'timeout' });
+      expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+    });
+
+    it('is not revived by an accepted extension that arrives after another tab ended the session', async () => {
+      await startActiveSession();
+      press();
+      window.localStorage.setItem(SHARED_SESSION, JSON.stringify({ sessionId: 'lineage-1', ended: 'logout' }));
+
+      http.expectOne(activityUrl).flush(extended);
+
+      expect(sharedSession()).toEqual({ sessionId: 'lineage-1', ended: 'logout' });
+      expect(await returnToLoginPage()).toContain('You have signed out');
+    });
+
+    describe('after a newer login in another tab', () => {
+      const newerDeadline = () => ({
+        sessionId: 'lineage-2',
+        localDeadline: Date.now() + 15 * MINUTE,
+        revision: 1,
+      });
+
+      // The tab gave way to the newer login, whose credentials and session it must leave alone.
+      function expectSwitched(): void {
+        expect(reloadPage).toHaveBeenCalledTimes(1);
+        expect(text()).not.toContain('My requests');
+        expect(text()).not.toContain('alice');
+        expect(lock()!.textContent).toContain('Switching');
+        expect(logoffLocal).not.toHaveBeenCalled();
+        expect(navigateAway).not.toHaveBeenCalled();
+        expect(sharedSession().sessionId).toBe('lineage-2');
+        expect(sharedSession().ended).toBeUndefined();
+      }
+
+      it('drops its protected state and starts over as the newer login', async () => {
+        await startActiveSession();
+        let socketClosed = false;
+        sockets[0].subscribe({ complete: () => (socketClosed = true) });
+        TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
+        const inFlight = http.expectOne(`${API}/request`);
+
+        await otherTabStores(newerDeadline());
+
+        expectSwitched();
+        expect(socketClosed).toBeTrue();
+        expect(inFlight.cancelled).toBeTrue();
+
+        // The reloaded page establishes the session of the credentials now in storage.
+        credentialsOf = 'lineage-2';
+        TestBed.resetTestingModule();
+        setUp();
+        await startAndOpenProtectedRoute();
+        http.expectOne({ method: 'POST', url: `${API}/session` }).flush(newerLogin);
+        await settle();
+        answerNotifications();
+        expect(text()).toContain('My requests');
+        expect(reloadPage).not.toHaveBeenCalled();
+      });
+
+      it('ignores everything from the older login afterwards', async () => {
+        await startActiveSession();
+        await otherTabStores(newerDeadline());
+
+        const older = { sessionId: 'lineage-1', localDeadline: Date.now() + MINUTE, revision: 9 };
+        await otherTabStores(older);
+        await otherTabStores({ sessionId: 'lineage-1', ended: 'timeout' });
+        press();
+        await passTime(20 * MINUTE);
+
+        http.expectNone(activityUrl);
+        http.expectNone(`${API}/session`);
+        expect(reloadPage).toHaveBeenCalledTimes(1);
+        expect(logoffLocal).not.toHaveBeenCalled();
+        expect(navigateAway).not.toHaveBeenCalled();
+      });
+
+      for (const { name, answer } of [
+        { name: 'its session is refused', answer: (report: TestRequest) => reject(report, 'SESSION_EXPIRED') },
+        { name: 'an extension is accepted', answer: (report: TestRequest) => report.flush(extended) },
+      ]) {
+        it(`switches instead when ${name} before the browser reports the newer login`, async () => {
+          await startActiveSession();
+          press();
+          const report = http.expectOne(activityUrl);
+          window.localStorage.setItem(SHARED_SESSION, JSON.stringify(newerDeadline()));
+
+          answer(report);
+          await settle();
+
+          expectSwitched();
+        });
+      }
+
+      it('switches when the backend answers for the newer login, whose credentials the request carried', async () => {
+        await startActiveSession();
+        press();
+        http.expectOne(activityUrl).flush(newerLogin);
+        await settle();
+
+        expect(reloadPage).toHaveBeenCalledTimes(1);
+        expect(text()).not.toContain('My requests');
+        expect(logoffLocal).not.toHaveBeenCalled();
+      });
+
+      it('keeps the newer credentials when it learns late that its own session ended', async () => {
+        await startActiveSession();
+        // The user signed in again, but the backend has not confirmed the newer session yet.
+        credentialsOf = 'lineage-2';
+
+        await otherTabStores({ sessionId: 'lineage-1', ended: 'timeout' });
+
+        expect(reloadPage).toHaveBeenCalledTimes(1);
+        expect(logoffLocal).not.toHaveBeenCalled();
+        expect(navigateAway).not.toHaveBeenCalled();
+      });
+
+      for (const { name, answer } of [
+        { name: 'confirmed', answer: (establish: TestRequest) => establish.flush(snapshot) },
+        { name: 'refused', answer: (establish: TestRequest) => reject(establish, 'LOGIN_REQUIRED') },
+      ]) {
+        it(`switches a tab that is still starting when the older session is ${name} late`, async () => {
+          setUp();
+          await startAndOpenProtectedRoute();
+          const establish = http.expectOne(`${API}/session`);
+          credentialsOf = 'lineage-2';
+          window.localStorage.setItem(SHARED_SESSION, JSON.stringify(newerDeadline()));
+
+          answer(establish);
+          await settle();
+
+          expectSwitched();
+        });
+      }
+
+      it('replaces the record of an earlier login when it starts', async () => {
+        jasmine.clock().install().mockDate(SIGN_IN);
+        window.localStorage.setItem(
+          SHARED_SESSION,
+          JSON.stringify({ sessionId: 'lineage-0', localDeadline: Date.now() + MINUTE, revision: 7 }),
+        );
+        setUp();
+        await startAndOpenProtectedRoute();
+        http.expectOne(`${API}/session`).flush(snapshot);
+        await settle();
+        answerNotifications();
+
+        expect(reloadPage).not.toHaveBeenCalled();
+        expect(warning()).toBeNull();
+        expect(sharedSession().sessionId).toBe('lineage-1');
+      });
+    });
+
+    const statusRequest = { method: 'GET', url: `${API}/session` };
+
+    it('resumes a background tab that missed the extension made in another tab', async () => {
+      await startActiveSession();
+      // The other tab extended the session, but the browser suspended this one before telling it.
+      const localDeadline = SIGN_IN.getTime() + 25 * MINUTE;
+      const extendedElsewhere = { sessionId: 'lineage-1', localDeadline, revision: 5 };
+      window.localStorage.setItem(SHARED_SESSION, JSON.stringify(extendedElsewhere));
+
+      await passTime(15 * MINUTE);
+      http
+        .expectOne(statusRequest)
+        .flush({ ...snapshot, idleExpiresAt: snapshot.serverNow + 10 * MINUTE, revision: 5 });
+      await settle();
+
+      expect(lock()).toBeNull();
+      expect(warning()).toBeNull();
+      expect(text()).toContain('My requests');
+      expect(sharedSession()).toEqual(extendedElsewhere);
+      expect(navigateAway).not.toHaveBeenCalled();
+      await passTime(8 * MINUTE);
+      expect(countdown()).toBe('2:00');
+    });
+
+    describe('in a locked tab that could not reach the backend', () => {
+      beforeEach(async () => {
+        await startActiveSession();
+        await passTime(15 * MINUTE);
+        unavailable(http.expectOne(statusRequest));
+        await settle();
+        expect(retryButton()).not.toBeNull();
+      });
+
+      it('asks the backend again when another tab extends the session, and resumes only once it confirms', async () => {
+        const localDeadline = Date.now() + 15 * MINUTE;
+        await otherTabStores({ sessionId: 'lineage-1', localDeadline, revision: 2 });
+
+        expect(lock()).not.toBeNull();
+        http.expectOne(statusRequest).flush(extended);
+        await settle();
+        expect(lock()).toBeNull();
+      });
+
+      it('logs out when another tab ends the session', async () => {
+        await otherTabStores({ sessionId: 'lineage-1', ended: 'timeout' });
+
+        expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+      });
+    });
+
+    for (const { name, stored } of [
+      { name: 'is not JSON', stored: '{"sessionId":' },
+      { name: 'has no deadline', stored: { sessionId: 'lineage-1', revision: 9 } },
+      { name: 'has a revision that is not a number', stored: { sessionId: 'lineage-1', localDeadline: 1, revision: '9' } },
+      { name: 'has no session ID', stored: { ended: 'timeout' } },
+      { name: 'has an unknown ending', stored: { sessionId: 'lineage-1', ended: 'constructor' } },
+      { name: 'was removed', stored: 'null' },
+    ]) {
+      it(`checks the status, without establishing a session, when the shared record ${name}`, async () => {
+        await startActiveSession();
+        await passTime(14 * MINUTE);
+
+        await otherTabStores(stored);
+        await otherTabStores(stored);
+
+        // One check, during which the known deadline stands.
+        const status = http.expectOne(`${API}/session`);
+        expect(status.request.method).toBe('GET');
+        expect(countdown()).toBe('1:00');
+
+        status.flush({ ...snapshot, idleExpiresAt: snapshot.serverNow + 90_000, revision: 2 });
+        await passTime(0);
+        expect(countdown()).toBe('1:30');
+        expect(sharedSession()).toEqual({
+          sessionId: 'lineage-1',
+          localDeadline: Date.now() + 90_000,
+          revision: 2,
+        });
+        expect(navigateAway).not.toHaveBeenCalled();
+      });
+    }
+
+    describe('when shared storage stops working', () => {
+      const breakStorage = () =>
+        spyOn(Storage.prototype, 'setItem').and.throwError(new DOMException('full', 'QuotaExceededError'));
+
+      it('locks the tab with Retry, which resumes it once storage works again', async () => {
+        await startActiveSession();
+        const reason = (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>('.reason')!;
+        reason.value = 'investigating an incident';
+        const setItem = breakStorage();
+
+        press();
+        http.expectOne(activityUrl).flush(extended);
+        await settle();
+
+        expect(lock()!.textContent).toContain('Browser storage');
+        expect(navigateAway).not.toHaveBeenCalled();
+
+        click(retryButton()!);
+        http.expectOne(statusRequest).flush(extended);
+        await settle();
+        expect(lock()!.textContent).toContain('Browser storage');
+
+        setItem.and.callThrough();
+        click(retryButton()!);
+        http.expectOne(statusRequest).flush(extended);
+        await settle();
+        expect(lock()).toBeNull();
+        expect(reason.value).toBe('investigating an incident');
+        expect(sharedSession().revision).toBe(2);
+      });
+
+      it('shows the setup error when it fails while the session starts', async () => {
+        setUp();
+        await startAndOpenProtectedRoute();
+        breakStorage();
+
+        http.expectOne(`${API}/session`).flush(snapshot);
+        await settle();
+
+        expect(text()).toContain('Browser storage is blocked for this site');
+        expect(text()).not.toContain('My requests');
+        expect(socketUrls).toEqual([]);
+      });
+
+      it('still logs out', async () => {
+        await startActiveSession();
+        const setItem = breakStorage();
+        // The OIDC library keeps its credentials in the same storage.
+        logoffLocal.and.throwError(new DOMException('full', 'QuotaExceededError'));
+
+        await passTime(15 * MINUTE);
+        reject(http.expectOne(statusRequest), 'SESSION_EXPIRED');
+        await settle();
+        setItem.and.callThrough();
+
+        expect(navigateAway).toHaveBeenCalledOnceWith(COGNITO_LOGOUT);
+      });
+    });
+
+    describe('while a tab has not confirmed the session yet', () => {
+      const establishRequest = { method: 'POST', url: `${API}/session` };
+
+      async function openSecondTab(): Promise<TestRequest> {
+        const localDeadline = Date.now() + 10 * MINUTE;
+        const running = { sessionId: 'lineage-1', localDeadline, revision: 3 };
+        window.localStorage.setItem(SHARED_SESSION, JSON.stringify(running));
+        setUp();
+        await startAndOpenProtectedRoute();
+        return http.expectOne(establishRequest);
+      }
+
+      for (const { name, ended, endSession } of [
+        {
+          name: 'the user logs out of the setup error',
+          ended: 'logout',
+          endSession: async (establish: TestRequest) => {
+            unavailable(establish);
+            await settle();
+            clickLogout();
+          },
+        },
+        {
+          name: 'the backend refuses the login',
+          ended: 'session-ended',
+          endSession: async (establish: TestRequest) => reject(establish, 'LOGIN_REQUIRED'),
+        },
+        {
+          name: 'the access token is refused',
+          ended: 'login-expired',
+          endSession: async (establish: TestRequest) => uncoded401(establish),
+        },
+      ]) {
+        it(`ends the session for the other tabs when ${name}`, async () => {
+          await endSession(await openSecondTab());
+          await settle();
+
+          expect(navigateAway).toHaveBeenCalledOnceWith(COGNITO_LOGOUT);
+          expect(sharedSession()).toEqual({ sessionId: 'lineage-1', ended });
+        });
+      }
+
+      it('logs out of the setup error when another tab ends the session', async () => {
+        unavailable(await openSecondTab());
+        await settle();
+        expect(text()).toContain('Your session could not be started');
+
+        credentialsOf = null;
+        await otherTabStores({ sessionId: 'lineage-1', ended: 'timeout' });
+
+        expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+      });
+
+      it('leaves a signed-out tab on the login page alone', async () => {
+        credentialsOf = null;
+        await loadLoginPage();
+
+        await otherTabStores({ sessionId: 'lineage-1', ended: 'timeout' });
+        credentialsOf = 'lineage-2';
+        await otherTabStores({ sessionId: 'lineage-2', localDeadline: Date.now() + MINUTE, revision: 1 });
+
+        expect(router.url).toBe('/login');
+        expect(navigateAway).not.toHaveBeenCalled();
+        expect(reloadPage).not.toHaveBeenCalled();
+      });
+    });
+  });
+
   it('explains the logout once, not again when the login page is reloaded or opened in a new tab', async () => {
     await startActiveSession();
     await passTime(15 * MINUTE);
@@ -835,13 +1462,15 @@ describe('application shell browser login session', () => {
     reject(http.expectOne(`${API}/session`), 'SESSION_EXPIRED');
 
     // The tab was closed during the redirect.
+    credentialsOf = 'lineage-2';
     TestBed.resetTestingModule();
     setUp();
     await startAndOpenProtectedRoute();
-    http.expectOne(`${API}/session`).flush(snapshot, { status: 201, statusText: 'Created' });
+    http.expectOne(`${API}/session`).flush(newerLogin, { status: 201, statusText: 'Created' });
     await settle();
-    http.expectOne(`${API}/notifications?limit=5`).flush({ count: 0, unreadCount: 0, items: [] });
+    answerNotifications();
 
+    expect(text()).toContain('My requests');
     expect(await loadLoginPage()).not.toContain('signed out because of inactivity');
   });
 });
