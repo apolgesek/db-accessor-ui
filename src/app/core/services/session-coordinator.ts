@@ -2,11 +2,17 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { inject, Injectable, NgZone, OnDestroy, signal } from '@angular/core';
 import { OidcSecurityService } from 'angular-auth-oidc-client';
 import {
+  defer,
+  filter,
+  interval,
   lastValueFrom,
   MonoTypeOperatorFunction,
+  Observable,
+  of,
   ReplaySubject,
   share,
   Subscription,
+  switchMap,
   take,
   takeUntil,
   tap,
@@ -31,6 +37,10 @@ export type SessionState =
 
 const WARNING_MS = 2 * 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
+const RENEWAL_TIMEOUT_MS = 10_000;
+const RENEWAL_POLL_MS = 500;
+// Leaves time for the request to arrive before the token expires. The OIDC library renews earlier than this.
+const TOKEN_EXPIRY_MARGIN_MS = 5_000;
 
 const REJECTION_REASONS: Record<SessionRejectionCode, LogoutReason> = {
   SESSION_EXPIRED: 'inactivity',
@@ -281,12 +291,18 @@ export class SessionCoordinator implements OnDestroy {
 
   // The backend uses the access token's `origin_jti` as the session ID. Null when a logout cleared the credentials.
   private credentialsSessionId(): string | null {
-    let sessionId: unknown;
+    const { origin_jti: sessionId } = this.accessTokenPayload();
+    return typeof sessionId === 'string' ? sessionId : null;
+  }
+
+  // The claims of the access token in shared storage; empty when there is none.
+  private accessTokenPayload(): Record<string, unknown> {
+    let claims: Record<string, unknown> | undefined;
     this.oidcSecurityService
       .getPayloadFromAccessToken()
       .pipe(take(1))
-      .subscribe({ next: (payload) => (sessionId = payload?.origin_jti), error: () => undefined });
-    return typeof sessionId === 'string' ? sessionId : null;
+      .subscribe({ next: (payload) => (claims = payload), error: () => undefined });
+    return claims ?? {};
   }
 
   // The newer login owns the shared credentials now, so they stay untouched. Reloading discards everything that
@@ -331,10 +347,34 @@ export class SessionCoordinator implements OnDestroy {
     if (this.statusCheck && !this.statusCheck.closed) return;
 
     this.retryOfferedSignal.set(false);
-    this.statusCheck = this.sessionHttp
-      .getStatus()
-      .pipe(this.applyAnswer())
+    this.statusCheck = this.tokenRenewed()
+      .pipe(
+        switchMap(() => this.sessionHttp.getStatus().pipe(this.applyAnswer())),
+        takeUntil(this.ended),
+      )
       .subscribe({ error: () => this.retryOfferedSignal.set(true) });
+  }
+
+  // An idle session can reach its deadline just as its access token expires, and a hidden tab's timers run too rarely
+  // to renew it in time. An expired token is refused before the session is looked at, so the OIDC library's own
+  // renewal, here or in another tab, goes first. Emits anyway when that takes too long, as this browser's clock may
+  // be wrong about the token.
+  private tokenRenewed(): Observable<unknown> {
+    return defer(() =>
+      this.isTokenExpired()
+        ? interval(RENEWAL_POLL_MS).pipe(
+            filter(() => !this.isTokenExpired()),
+            take(1),
+            timeout({ first: RENEWAL_TIMEOUT_MS, with: () => of(undefined) }),
+          )
+        : of(undefined),
+    );
+  }
+
+  // False without a token, for which no renewal will come.
+  private isTokenExpired(): boolean {
+    const { exp } = this.accessTokenPayload();
+    return typeof exp === 'number' && exp * 1_000 - Date.now() <= TOKEN_EXPIRY_MARGIN_MS;
   }
 
   // Applies the backend's answer about a running session. Errors reach the caller only while the session goes on.
