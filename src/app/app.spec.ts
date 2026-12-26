@@ -75,6 +75,9 @@ describe('application shell browser login session', () => {
   // Whether the OIDC library still holds credentials it can renew.
   let authenticated: WritableSignal<{ isAuthenticated: boolean }>;
   let reloadPage: jasmine.Spy;
+  // Asks the OIDC library to renew the tokens; the subject answers for it.
+  let forceRefreshSession: jasmine.Spy;
+  let renewal: Subject<unknown>;
   let checkAuth: jasmine.Spy;
   let storage: Storage | null;
   // The login whose credentials are in shared storage; null once a logout cleared them.
@@ -93,6 +96,8 @@ describe('application shell browser login session', () => {
     logoffLocal = jasmine.createSpy('logoffLocal').and.callFake(() => (credentialsOf = null));
     authenticated = signal({ isAuthenticated: true });
     reloadPage = jasmine.createSpy('reloadPage');
+    renewal = new Subject();
+    forceRefreshSession = jasmine.createSpy('forceRefreshSession').and.callFake(() => renewal);
     checkAuth = jasmine
       .createSpy('checkAuth')
       .and.returnValue(of({ isAuthenticated: true, userData: { username: 'alice' } }));
@@ -118,6 +123,7 @@ describe('application shell browser login session', () => {
             getPayloadFromAccessToken: () => of(credentialsOf ? { origin_jti: credentialsOf, exp: tokenExpiresAt / 1_000 } : {}),
             getIdToken: () => of('fake-id-token'),
             logoffLocal,
+            forceRefreshSession,
           },
         },
         { provide: SHARED_STORAGE, useValue: storage },
@@ -683,7 +689,11 @@ describe('application shell browser login session', () => {
     // The access token can expire together with the session, and timers of a hidden tab run only once a minute.
     describe('whose access token expired before the library renewed it', () => {
       const status = { method: 'GET', url: `${API}/session` };
-      const renewToken = () => (tokenExpiresAt = Date.now() + 15 * MINUTE);
+      const renewToken = () => {
+        tokenExpiresAt = Date.now() + 15 * MINUTE;
+        renewal.next({ isAuthenticated: true });
+        renewal.complete();
+      };
 
       async function lockWithExpiredToken(): Promise<void> {
         await startActiveSession();
@@ -693,19 +703,19 @@ describe('application shell browser login session', () => {
         expect(lock()!.textContent).toContain('Checking whether your session is still active');
       }
 
-      it('asks once the token is renewed, and performs the timeout logout', async () => {
+      it('renews the token before it asks, and performs the timeout logout', async () => {
         await lockWithExpiredToken();
         await passTime(3_000);
         http.expectNone(status);
+        expect(forceRefreshSession).toHaveBeenCalledTimes(1);
 
         renewToken();
-        await passTime(1_000);
         reject(http.expectOne(status), 'SESSION_EXPIRED');
 
         expect(await returnToLoginPage()).toContain('signed out because of inactivity');
       });
 
-      it('asks anyway when no renewal arrives within 10 seconds, and Retry waits for it again', async () => {
+      it('asks anyway when the renewal takes longer than 10 seconds, and Retry renews again', async () => {
         await lockWithExpiredToken();
         await passTime(10_000);
         uncoded401(http.expectOne(status));
@@ -715,19 +725,19 @@ describe('application shell browser login session', () => {
         click(retryButton()!);
         await settle();
         http.expectNone(status);
+        expect(forceRefreshSession).toHaveBeenCalledTimes(2);
         renewToken();
-        await passTime(1_000);
         http.expectOne(status).flush(extended);
         await settle();
         expect(lock()).toBeNull();
       });
 
-      it('stops waiting when the renewal fails and the credentials are dropped', async () => {
+      it('logs out when the renewal fails and the credentials are dropped', async () => {
         await lockWithExpiredToken();
 
         credentialsOf = null;
         authenticated.set({ isAuthenticated: false });
-        await passTime(1_000);
+        renewal.error(new Error('no refresh token found, please login'));
         uncoded401(http.expectOne(status));
 
         expect(await returnToLoginPage()).toContain('Your sign-in has expired');
@@ -741,6 +751,15 @@ describe('application shell browser login session', () => {
         await passTime(MINUTE);
 
         expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+      });
+
+      it('asks without renewing when another tab already renewed the token', async () => {
+        await startActiveSession();
+        tokenExpiresAt = Date.now() + 29 * MINUTE;
+        await passTime(15 * MINUTE);
+
+        http.expectOne(status).flush(extended);
+        expect(forceRefreshSession).not.toHaveBeenCalled();
       });
     });
 
@@ -994,17 +1013,16 @@ describe('application shell browser login session', () => {
       });
     }
 
-    // The library stores the credentials of every renewal that answers, even after the logout cleared them.
-    it('silently cancels a token renewal in flight, so it cannot bring the credentials back', async () => {
+    // The library holds its cross-tab lock until the request ends, and never releases it for a cancelled one.
+    it('lets a token renewal in flight end', async () => {
       await startActiveSession();
       const outcomes: string[] = [];
-      renewTokens().subscribe({ next: () => outcomes.push('renewed'), error: () => outcomes.push('failed') });
-      const renewal = http.expectOne(tokenEndpoint);
+      renewTokens().subscribe(() => outcomes.push('renewed'));
 
       clickLogout();
+      http.expectOne(tokenEndpoint).flush({});
 
-      expect(renewal.cancelled).toBeTrue();
-      expect(outcomes).toEqual([]);
+      expect(outcomes).toEqual(['renewed']);
       confirmLogout();
     });
 

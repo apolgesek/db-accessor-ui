@@ -50,6 +50,8 @@ const authFactory = (configService: ConfigService) => {
         useRefreshToken: true,
         // With rotation off, Cognito issues a refresh token only at login, so renewals reuse it.
         allowUnsafeReuseRefreshToken: true,
+        // The tabs share one login, so one tab renews at a time and the others take over its tokens.
+        useRefreshTokenLock: true,
         renewTimeBeforeTokenExpiresInSeconds: 30,
         secureRoutes: [configService.apiUrl()],
         ...(authConfig.identityProviderName
@@ -97,6 +99,6 @@ export const appConfig: ApplicationConfig = {
         deps: [ConfigService],
       },
     }),
-    { provide: AbstractSecurityStorage, useClass: LocalStorageService },
+    { provide: AbstractSecurityStorage, useExisting: LocalStorageService },
   ],
 };

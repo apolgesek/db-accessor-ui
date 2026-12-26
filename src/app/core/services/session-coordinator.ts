@@ -4,8 +4,6 @@ import { OidcSecurityService } from 'angular-auth-oidc-client';
 import {
   catchError,
   defer,
-  filter,
-  interval,
   lastValueFrom,
   map,
   MonoTypeOperatorFunction,
@@ -20,6 +18,7 @@ import {
   tap,
   timeout,
 } from 'rxjs';
+import { LocalStorageService } from '../../auth/local-storage.service';
 import {
   ConfirmedSession,
   isSessionRejectionCode,
@@ -41,7 +40,6 @@ const WARNING_MS = 2 * 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const INVALIDATION_TIMEOUT_MS = 3_000;
 const RENEWAL_TIMEOUT_MS = 10_000;
-const RENEWAL_POLL_MS = 500;
 // Leaves time for the request to arrive before the token expires. The OIDC library renews earlier than this.
 const TOKEN_EXPIRY_MARGIN_MS = 5_000;
 
@@ -87,6 +85,7 @@ export class SessionCoordinator implements OnDestroy {
   private readonly logoutService = inject(LogoutService);
   private readonly logoutReasonService = inject(LogoutReasonService);
   private readonly oidcSecurityService = inject(OidcSecurityService);
+  private readonly oidcStorage = inject(LocalStorageService);
   private readonly reloadPage = inject(PAGE_RELOAD);
   private readonly zone = inject(NgZone);
   private readonly stateSignal = signal<SessionState>('bootstrapping');
@@ -141,6 +140,7 @@ export class SessionCoordinator implements OnDestroy {
   start(): void {
     this.logoutReasonService.clear();
     this.loginSessionId = this.credentialsSessionId();
+    this.oidcStorage.restrictTo(this.loginSessionId);
     this.establish();
   }
 
@@ -392,22 +392,21 @@ export class SessionCoordinator implements OnDestroy {
   }
 
   // An idle session can reach its deadline just as its access token expires, and a hidden tab's timers run too rarely
-  // to renew it in time. An expired token is refused before the session is looked at, so the OIDC library's own
-  // renewal, here or in another tab, goes first. Emits anyway when that takes too long, as this browser's clock may
-  // be wrong about the token.
+  // to renew it in time. An expired token is refused before the session is looked at, so it is renewed first; the OIDC
+  // library takes over the tokens of another tab that is already renewing. Emits anyway when that fails or takes too
+  // long: the backend's answer decides, as this browser's clock may be wrong about the token.
   private tokenRenewed(): Observable<unknown> {
     return defer(() =>
       this.isTokenExpired()
-        ? interval(RENEWAL_POLL_MS).pipe(
-            filter(() => !this.isTokenExpired()),
-            take(1),
-            timeout({ first: RENEWAL_TIMEOUT_MS, with: () => of(undefined) }),
+        ? this.oidcSecurityService.forceRefreshSession().pipe(
+            timeout(RENEWAL_TIMEOUT_MS),
+            catchError(() => of(undefined)),
           )
         : of(undefined),
     );
   }
 
-  // False without a token, for which no renewal will come.
+  // False without a token, as there is nothing to renew then.
   private isTokenExpired(): boolean {
     const { exp } = this.accessTokenPayload();
     return typeof exp === 'number' && exp * 1_000 - Date.now() <= TOKEN_EXPIRY_MARGIN_MS;
