@@ -90,7 +90,7 @@ describe('application shell browser login session', () => {
     socketUrls = [];
     sockets = [];
     navigateAway = jasmine.createSpy('navigateAway');
-    logoffLocal = jasmine.createSpy('logoffLocal');
+    logoffLocal = jasmine.createSpy('logoffLocal').and.callFake(() => (credentialsOf = null));
     authenticated = signal({ isAuthenticated: true });
     reloadPage = jasmine.createSpy('reloadPage');
     checkAuth = jasmine
@@ -114,7 +114,7 @@ describe('application shell browser login session', () => {
             checkAuth,
             authenticated,
             getPayloadFromIdToken: () => of({}),
-            getAccessToken: () => of('fake-access-token'),
+            getAccessToken: () => of(credentialsOf ? 'fake-access-token' : ''),
             getPayloadFromAccessToken: () => of(credentialsOf ? { origin_jti: credentialsOf, exp: tokenExpiresAt / 1_000 } : {}),
             getIdToken: () => of('fake-id-token'),
             logoffLocal,
@@ -201,6 +201,9 @@ describe('application shell browser login session', () => {
   const clickLogout = () =>
     (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.app__logout')!.click();
   const lock = () => document.querySelector('.session-lock');
+  const lockLogoutButton = () => lock()!.querySelector<HTMLButtonElement>('.session-lock__logout')!;
+  const invalidation = () => http.expectOne({ method: 'DELETE', url: `${API}/session` });
+  const confirmLogout = () => invalidation().flush(null, { status: 204, statusText: 'No Content' });
   const retryButton = () => lock()!.querySelector<HTMLButtonElement>('.session-lock__retry');
 
   const reject = (request: TestRequest, code: string) =>
@@ -569,7 +572,7 @@ describe('application shell browser login session', () => {
       expect(buttons).toEqual([continueButton()]);
     });
 
-    it('signs out from the warning without extending the session or giving a reason', async () => {
+    it('signs out from the warning without extending the session', async () => {
       await startActiveSession();
       await passTime(14 * MINUTE);
 
@@ -579,7 +582,8 @@ describe('application shell browser login session', () => {
 
       expect(report.cancelled).toBeTrue();
       expect(warning()).toBeNull();
-      expect(await returnToLoginPage()).not.toContain('signed out');
+      confirmLogout();
+      expect(await returnToLoginPage()).toContain('You have signed out');
     });
 
     for (const { name, fail } of unconfirmed) {
@@ -772,13 +776,13 @@ describe('application shell browser login session', () => {
     });
   });
 
+  const tokenEndpoint = 'https://login.test/oauth2/token';
+
+  // The request the OIDC library sends to renew tokens.
+  const renewTokens = () =>
+    TestBed.inject(HttpClient).post(tokenEndpoint, 'grant_type=refresh_token&client_id=web-client&refresh_token=fake');
+
   describe('session ended by the backend or the login', () => {
-    const tokenEndpoint = 'https://login.test/oauth2/token';
-
-    // The request the OIDC library sends to renew tokens.
-    const renewTokens = () =>
-      TestBed.inject(HttpClient).post(tokenEndpoint, 'grant_type=refresh_token&client_id=web-client&refresh_token=fake');
-
     for (const { code, message } of [
       { code: 'SESSION_EXPIRED', message: 'signed out because of inactivity' },
       { code: 'SESSION_REVOKED', message: 'You have signed out' },
@@ -916,10 +920,176 @@ describe('application shell browser login session', () => {
       clickLogout();
       if (!establish.cancelled) establish.flush(snapshot);
       await settle();
+      confirmLogout();
 
       expect(text()).not.toContain('My requests');
       expect(socketUrls).toEqual([]);
       expect(navigateAway).toHaveBeenCalledOnceWith(COGNITO_LOGOUT);
+    });
+  });
+
+  describe('explicit logout', () => {
+    it('ends the session in every tab and drops the credentials before the server answers', async () => {
+      await startActiveSession();
+      let socketClosed = false;
+      sockets[0].subscribe({ complete: () => (socketClosed = true) });
+      TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
+      const inFlight = http.expectOne(`${API}/request`);
+
+      clickLogout();
+      await settle();
+
+      expect(sharedSession()).toEqual({ sessionId: 'lineage-1', ended: 'logout' });
+      expect(credentialsOf).toBeNull();
+      expect(socketClosed).toBeTrue();
+      expect(inFlight.cancelled).toBeTrue();
+      expect(text()).not.toContain('My requests');
+      expect(text()).not.toContain('alice');
+      expect(lock()!.textContent).toContain('Signing out');
+      expect(navigateAway).not.toHaveBeenCalled();
+
+      confirmLogout();
+      expect(await returnToLoginPage()).toContain('You have signed out');
+    });
+
+    it('authenticates the invalidation with the access token held before the logout', async () => {
+      await startActiveSession();
+
+      clickLogout();
+
+      const request = invalidation();
+      expect(request.request.headers.get('Authorization')).toBe('Bearer fake-access-token');
+      request.flush(null, { status: 204, statusText: 'No Content' });
+    });
+
+    it('redirects after 3 seconds without an answer, saying that the sign-out was not confirmed', async () => {
+      await startActiveSession();
+      clickLogout();
+      const request = invalidation();
+
+      await passTime(2_999);
+      expect(navigateAway).not.toHaveBeenCalled();
+      await passTime(1);
+
+      expect(request.cancelled).toBeTrue();
+      const page = await returnToLoginPage();
+      expect(page).toContain('sign-out was not confirmed');
+      expect(page).not.toContain('You have signed out');
+    });
+
+    for (const { name, fail } of [
+      { name: 'the network fails', fail: (request: TestRequest) => request.error(new ProgressEvent('error')) },
+      { name: 'the session store is unavailable', fail: unavailable },
+      { name: 'the access token is refused', fail: uncoded401 },
+    ]) {
+      it(`says that the sign-out was not confirmed when ${name}, without trying again`, async () => {
+        await startActiveSession();
+        clickLogout();
+
+        fail(invalidation());
+        await passTime(MINUTE);
+
+        expect(credentialsOf).toBeNull();
+        expect(await returnToLoginPage()).toContain('sign-out was not confirmed');
+      });
+    }
+
+    // The library stores the credentials of every renewal that answers, even after the logout cleared them.
+    it('silently cancels a token renewal in flight, so it cannot bring the credentials back', async () => {
+      await startActiveSession();
+      const outcomes: string[] = [];
+      renewTokens().subscribe({ next: () => outcomes.push('renewed'), error: () => outcomes.push('failed') });
+      const renewal = http.expectOne(tokenEndpoint);
+
+      clickLogout();
+
+      expect(renewal.cancelled).toBeTrue();
+      expect(outcomes).toEqual([]);
+      confirmLogout();
+    });
+
+    it('makes one attempt however often the user asks', async () => {
+      await startActiveSession();
+
+      clickLogout();
+      clickLogout();
+      confirmLogout();
+      await settle();
+
+      expect(navigateAway).toHaveBeenCalledOnceWith(COGNITO_LOGOUT);
+    });
+
+    for (const { name, fail } of [
+      { name: 'while its status is being checked', fail: () => undefined },
+      { name: 'after the backend could not be reached', fail: unavailable },
+    ]) {
+      it(`works from a locked tab ${name}`, async () => {
+        await startActiveSession();
+        await passTime(15 * MINUTE);
+        const status = http.expectOne({ method: 'GET', url: `${API}/session` });
+        fail(status);
+        await settle();
+
+        click(lockLogoutButton());
+        await settle();
+
+        expect(sharedSession()).toEqual({ sessionId: 'lineage-1', ended: 'logout' });
+        expect(lock()!.textContent).toContain('Signing out');
+        confirmLogout();
+        expect(await returnToLoginPage()).toContain('You have signed out');
+      });
+    }
+
+    it('works from a tab locked by a storage failure', async () => {
+      await startActiveSession();
+      const setItem = spyOn(Storage.prototype, 'setItem').and.throwError(new DOMException('full', 'QuotaExceededError'));
+      press();
+      http.expectOne(activityUrl).flush(extended);
+      await settle();
+
+      click(lockLogoutButton());
+      confirmLogout();
+      setItem.and.callThrough();
+
+      expect(await returnToLoginPage()).toContain('You have signed out');
+    });
+
+    for (const { name, finish } of [
+      { name: 'the server confirms', finish: async () => confirmLogout() },
+      {
+        name: 'the server never answers',
+        finish: async () => {
+          invalidation();
+          await passTime(3_000);
+        },
+      },
+    ]) {
+      it(`leaves a login made in another tab meanwhile alone when ${name}`, async () => {
+        await startActiveSession();
+        clickLogout();
+        expect(logoffLocal).toHaveBeenCalledTimes(1);
+
+        credentialsOf = 'lineage-2';
+        const newer = { sessionId: 'lineage-2', localDeadline: Date.now() + 15 * MINUTE, revision: 1 };
+        await otherTabStores(newer);
+        await finish();
+        await settle();
+
+        expect(credentialsOf as string | null).toBe('lineage-2');
+        expect(sharedSession()).toEqual(newer);
+        expect(reloadPage).toHaveBeenCalledTimes(1);
+        expect(navigateAway).not.toHaveBeenCalled();
+      });
+    }
+
+    // The OIDC library keeps the state of a sign-in in progress next to the credentials.
+    it('does not clear shared login state again once the server answers', async () => {
+      await startActiveSession();
+      clickLogout();
+      confirmLogout();
+
+      expect(navigateAway).toHaveBeenCalledOnceWith(COGNITO_LOGOUT);
+      expect(logoffLocal).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1065,7 +1235,14 @@ describe('application shell browser login session', () => {
           reject(http.expectOne(activityUrl), 'SESSION_REQUIRED');
         },
       },
-      { name: 'the user logs out', ended: 'logout', endSession: async () => clickLogout() },
+      {
+        name: 'the user logs out',
+        ended: 'logout',
+        endSession: async () => {
+          clickLogout();
+          confirmLogout();
+        },
+      },
     ]) {
       it(`ends the session for the other tabs when ${name}`, async () => {
         await startActiveSession();
@@ -1399,6 +1576,7 @@ describe('application shell browser login session', () => {
             unavailable(establish);
             await settle();
             clickLogout();
+            confirmLogout();
           },
         },
         {

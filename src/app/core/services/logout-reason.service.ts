@@ -5,6 +5,7 @@ import { ConfigService } from './config.service';
 export const LOGOUT_REASONS = [
   'inactivity',
   'signed-out',
+  'signed-out-unconfirmed',
   'session-ended',
   'login-expired',
 ] as const;

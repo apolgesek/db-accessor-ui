@@ -23,11 +23,14 @@ export class LogoutService {
     this.authService.clear();
   }
 
-  // Clears protected state and local credentials, then redirects through the Cognito logout to the login page,
-  // which explains the reason when there is one.
-  logout(reason?: LogoutReason): void {
-    const auth = this.configService.auth();
+  logout(reason: LogoutReason): void {
+    this.clearLogin();
+    this.redirectToLogin(reason);
+  }
 
+  // Clears protected state and the shared credentials, along with any sign-in another tab has in progress. Call it
+  // only while the credentials are known to be this tab's own.
+  clearLogin(): void {
     this.clearProtectedState();
     try {
       this.oidcSecurityService.logoffLocal();
@@ -35,8 +38,13 @@ export class LogoutService {
       // The library keeps the credentials in shared storage. If that fails, the logout must still go on.
       console.warn('The local credentials could not be cleared');
     }
-    if (reason) this.logoutReasonService.set(reason);
-    else this.logoutReasonService.clear();
+  }
+
+  // Leaves through the Cognito logout to the login page, which explains the reason.
+  redirectToLogin(reason: LogoutReason): void {
+    const auth = this.configService.auth();
+
+    this.logoutReasonService.set(reason);
 
     if (!auth?.clientId || !auth.authority) {
       this.navigate(window.location.origin);

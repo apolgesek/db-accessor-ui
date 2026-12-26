@@ -2,10 +2,12 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { inject, Injectable, NgZone, OnDestroy, signal } from '@angular/core';
 import { OidcSecurityService } from 'angular-auth-oidc-client';
 import {
+  catchError,
   defer,
   filter,
   interval,
   lastValueFrom,
+  map,
   MonoTypeOperatorFunction,
   Observable,
   of,
@@ -37,6 +39,7 @@ export type SessionState =
 
 const WARNING_MS = 2 * 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
+const INVALIDATION_TIMEOUT_MS = 3_000;
 const RENEWAL_TIMEOUT_MS = 10_000;
 const RENEWAL_POLL_MS = 500;
 // Leaves time for the request to arrive before the token expires. The OIDC library renews earlier than this.
@@ -52,6 +55,7 @@ const REJECTION_REASONS: Record<SessionRejectionCode, LogoutReason> = {
 const SHARED_ENDINGS_BY_REASON: Record<LogoutReason, SharedEnding> = {
   inactivity: 'timeout',
   'signed-out': 'logout',
+  'signed-out-unconfirmed': 'logout',
   'session-ended': 'session-ended',
   'login-expired': 'login-expired',
 };
@@ -62,6 +66,13 @@ const REASONS_BY_SHARED_ENDING: Record<SharedEnding, LogoutReason> = {
   'session-ended': 'session-ended',
   'login-expired': 'login-expired',
 };
+
+// The value the OIDC library reads from storage, which it emits synchronously. Undefined when reading fails.
+function readNow<T>(source: Observable<T>): T | undefined {
+  let value: T | undefined;
+  source.pipe(take(1)).subscribe({ next: (stored) => (value = stored), error: () => undefined });
+  return value;
+}
 
 // One per tab. Establishes the browser login session at startup, and follows the idle deadline from the latest
 // session response: warns during its final two minutes and locks the tab when it passes. The local deadline only
@@ -146,9 +157,15 @@ export class SessionCoordinator implements OnDestroy {
     else this.establish();
   }
 
-  // The user chose to sign out.
+  // The user chose to sign out, from any state. Every tab ends at once; the redirect waits a moment for the backend
+  // to end the session too. The access token is not kept beyond that single attempt.
   logout(): void {
-    this.end();
+    const sessionId = this.currentSessionId();
+    const accessToken = this.accessToken();
+    if (!this.endInEveryTab('signed-out')) return;
+
+    this.logoutService.clearLogin();
+    this.invalidate(accessToken).subscribe((reason) => this.leaveAfterLogout(sessionId, reason));
   }
 
   // Continue on the expiry warning. Rejects when the extension was not accepted; the deadline then stands.
@@ -182,6 +199,25 @@ export class SessionCoordinator implements OnDestroy {
     if (this.isUsable()) return Promise.resolve();
 
     return new Promise((resolve) => this.usableWaiters.push(resolve));
+  }
+
+  private invalidate(accessToken: string): Observable<LogoutReason> {
+    // Without a token no request could be authenticated.
+    if (!accessToken) return of('signed-out-unconfirmed');
+
+    return this.sessionHttp.invalidate(accessToken).pipe(
+      timeout(INVALIDATION_TIMEOUT_MS),
+      map((): LogoutReason => 'signed-out'),
+      catchError(() => of<LogoutReason>('signed-out-unconfirmed')),
+    );
+  }
+
+  // The user may have signed in again in another tab meanwhile. That login must survive, so this tab joins it
+  // instead of redirecting through the Cognito logout.
+  private leaveAfterLogout(sessionId: string | null, reason: LogoutReason): void {
+    const owner = this.credentialsSessionId();
+    if (owner && owner !== sessionId) this.switchToNewerLogin();
+    else this.logoutService.redirectToLogin(reason);
   }
 
   private establish(): void {
@@ -295,14 +331,14 @@ export class SessionCoordinator implements OnDestroy {
     return typeof sessionId === 'string' ? sessionId : null;
   }
 
+  // The access token in shared storage; empty when there is none.
+  private accessToken(): string {
+    return readNow(this.oidcSecurityService.getAccessToken()) ?? '';
+  }
+
   // The claims of the access token in shared storage; empty when there is none.
   private accessTokenPayload(): Record<string, unknown> {
-    let claims: Record<string, unknown> | undefined;
-    this.oidcSecurityService
-      .getPayloadFromAccessToken()
-      .pipe(take(1))
-      .subscribe({ next: (payload) => (claims = payload), error: () => undefined });
-    return claims ?? {};
+    return readNow<Record<string, unknown>>(this.oidcSecurityService.getPayloadFromAccessToken()) ?? {};
   }
 
   // The newer login owns the shared credentials now, so they stay untouched. Reloading discards everything that
@@ -403,22 +439,19 @@ export class SessionCoordinator implements OnDestroy {
     );
   }
 
-  // Ends the session in this tab and, through the shared record, in every other tab.
-  private end(reason?: LogoutReason): void {
-    if (this.state() === 'terminating') return;
+  private end(reason: LogoutReason): void {
+    if (this.endInEveryTab(reason)) this.logoutService.logout(reason);
+  }
 
-    if (this.yieldToOtherTab()) return;
+  // Ends the session in this tab and, through the shared record, in every other tab. Returns false when it was
+  // already over, or another tab decided how this one leaves.
+  private endInEveryTab(reason: LogoutReason): boolean {
+    if (this.state() === 'terminating' || this.yieldToOtherTab()) return false;
 
     const sessionId = this.currentSessionId();
-    if (sessionId) {
-      // Without a reason the user signed out here, which this tab need not explain but the others do.
-      this.sharedSession.write({
-        sessionId,
-        ended: reason ? SHARED_ENDINGS_BY_REASON[reason] : 'logout',
-      });
-    }
+    if (sessionId) this.sharedSession.write({ sessionId, ended: SHARED_ENDINGS_BY_REASON[reason] });
     this.tearDown();
-    this.logoutService.logout(reason);
+    return true;
   }
 
   // Stops everything that runs for the session. Nothing brings a terminated tab back.

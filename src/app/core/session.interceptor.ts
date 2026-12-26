@@ -5,16 +5,19 @@ import { ConfigService } from './services/config.service';
 import { SessionCoordinator } from './services/session-coordinator';
 
 // Business requests run only while the browser login session is usable: a locked tab holds them until it resumes,
-// and a logout cancels them. Rejections by the backend, and of the refresh token, are passed to the coordinator.
+// and a logout cancels them, as it does token renewals. Rejections by the backend, and of the refresh token, are passed to the coordinator.
 export const sessionInterceptor: HttpInterceptorFn = (req, next) => {
   const injector = inject(Injector);
 
   if (isTokenRenewal(req)) {
+    const coordinator = injector.get(SessionCoordinator);
     return next(req).pipe(
+      // The OIDC library would store the renewed credentials even after a logout cleared them.
+      takeUntil(coordinator.ended),
       tap({
         error: (error: unknown) => {
           // Anything else, such as a network failure, says nothing about the login.
-          if (isRefreshTokenRejected(error)) injector.get(SessionCoordinator).endExpiredLogin();
+          if (isRefreshTokenRejected(error)) coordinator.endExpiredLogin();
         },
       }),
     );
