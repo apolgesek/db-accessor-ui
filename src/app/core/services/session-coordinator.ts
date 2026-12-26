@@ -67,6 +67,13 @@ const REASONS_BY_SHARED_ENDING: Record<SharedEnding, LogoutReason> = {
   'login-expired': 'login-expired',
 };
 
+// The value the OIDC library reads from storage, which it emits synchronously. Undefined when reading fails.
+function readNow<T>(source: Observable<T>): T | undefined {
+  let value: T | undefined;
+  source.pipe(take(1)).subscribe({ next: (stored) => (value = stored), error: () => undefined });
+  return value;
+}
+
 // One per tab. Establishes the browser login session at startup, and follows the idle deadline from the latest
 // session response: warns during its final two minutes and locks the tab when it passes. The local deadline only
 // decides when to ask; the backend decides whether the session expired. Deadlines and logouts are shared with the
@@ -326,22 +333,12 @@ export class SessionCoordinator implements OnDestroy {
 
   // The access token in shared storage; empty when there is none.
   private accessToken(): string {
-    let token = '';
-    this.oidcSecurityService
-      .getAccessToken()
-      .pipe(take(1))
-      .subscribe({ next: (stored) => (token = stored), error: () => undefined });
-    return token;
+    return readNow(this.oidcSecurityService.getAccessToken()) ?? '';
   }
 
   // The claims of the access token in shared storage; empty when there is none.
   private accessTokenPayload(): Record<string, unknown> {
-    let claims: Record<string, unknown> | undefined;
-    this.oidcSecurityService
-      .getPayloadFromAccessToken()
-      .pipe(take(1))
-      .subscribe({ next: (payload) => (claims = payload), error: () => undefined });
-    return claims ?? {};
+    return readNow<Record<string, unknown>>(this.oidcSecurityService.getPayloadFromAccessToken()) ?? {};
   }
 
   // The newer login owns the shared credentials now, so they stay untouched. Reloading discards everything that

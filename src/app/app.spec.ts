@@ -776,13 +776,13 @@ describe('application shell browser login session', () => {
     });
   });
 
+  const tokenEndpoint = 'https://login.test/oauth2/token';
+
+  // The request the OIDC library sends to renew tokens.
+  const renewTokens = () =>
+    TestBed.inject(HttpClient).post(tokenEndpoint, 'grant_type=refresh_token&client_id=web-client&refresh_token=fake');
+
   describe('session ended by the backend or the login', () => {
-    const tokenEndpoint = 'https://login.test/oauth2/token';
-
-    // The request the OIDC library sends to renew tokens.
-    const renewTokens = () =>
-      TestBed.inject(HttpClient).post(tokenEndpoint, 'grant_type=refresh_token&client_id=web-client&refresh_token=fake');
-
     for (const { code, message } of [
       { code: 'SESSION_EXPIRED', message: 'signed out because of inactivity' },
       { code: 'SESSION_REVOKED', message: 'You have signed out' },
@@ -993,6 +993,20 @@ describe('application shell browser login session', () => {
         expect(await returnToLoginPage()).toContain('sign-out was not confirmed');
       });
     }
+
+    // The library stores the credentials of every renewal that answers, even after the logout cleared them.
+    it('silently cancels a token renewal in flight, so it cannot bring the credentials back', async () => {
+      await startActiveSession();
+      const outcomes: string[] = [];
+      renewTokens().subscribe({ next: () => outcomes.push('renewed'), error: () => outcomes.push('failed') });
+      const renewal = http.expectOne(tokenEndpoint);
+
+      clickLogout();
+
+      expect(renewal.cancelled).toBeTrue();
+      expect(outcomes).toEqual([]);
+      confirmLogout();
+    });
 
     it('makes one attempt however often the user asks', async () => {
       await startActiveSession();
