@@ -1,8 +1,11 @@
 import { HttpBackend, HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
-import { map, Observable } from 'rxjs';
+import { defer, map, Observable } from 'rxjs';
 import { BASE_URL } from '../base-url';
 import { ConfirmedSession, SessionSnapshot } from '../models';
+
+// The longest an answer can be under way without having been held up, by a computer that slept for example.
+const LONGEST_TRANSIT_MS = 10_000;
 
 @Injectable({
   providedIn: 'root',
@@ -17,19 +20,19 @@ export class SessionHttp {
   establish(): Observable<ConfirmedSession> {
     return this.http
       .post<SessionSnapshot>(`${this.baseUrl}/session`, null)
-      .pipe(map(withLocalDeadline));
+      .pipe(withLocalDeadline());
   }
 
   // Reads the session without extending it.
   getStatus(): Observable<ConfirmedSession> {
-    return this.http.get<SessionSnapshot>(`${this.baseUrl}/session`).pipe(map(withLocalDeadline));
+    return this.http.get<SessionSnapshot>(`${this.baseUrl}/session`).pipe(withLocalDeadline());
   }
 
   // Reports qualifying activity; the backend extends the session only while it is still active.
   recordActivity(): Observable<ConfirmedSession> {
     return this.http
       .post<SessionSnapshot>(`${this.baseUrl}/session/activity`, null)
-      .pipe(map(withLocalDeadline));
+      .pipe(withLocalDeadline());
   }
 
   // Ends the session the access token belongs to, whatever login the browser holds by now.
@@ -40,8 +43,19 @@ export class SessionHttp {
   }
 }
 
-// Runs when the response arrives. Only the difference between the two server times is used, so an offset
-// between the server's clock and this browser's cancels out.
-function withLocalDeadline(snapshot: SessionSnapshot): ConfirmedSession {
-  return { ...snapshot, localDeadline: Date.now() + (snapshot.idleExpiresAt - snapshot.serverNow) };
+// Only the difference between the two server times is used, so an offset between the server's clock and this browser's
+// cancels out. It counts from the arrival of the answer, or from the request when the answer was held up: the time it
+// waited is not time left.
+function withLocalDeadline(): (request: Observable<SessionSnapshot>) => Observable<ConfirmedSession> {
+  return (request) =>
+    defer(() => {
+      const sentAt = Date.now();
+      return request.pipe(
+        map((snapshot) => {
+          const arrivedAt = Date.now();
+          const countedFrom = arrivedAt - sentAt > LONGEST_TRANSIT_MS ? sentAt : arrivedAt;
+          return { ...snapshot, localDeadline: countedFrom + (snapshot.idleExpiresAt - snapshot.serverNow) };
+        }),
+      );
+    });
 }

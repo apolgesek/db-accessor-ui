@@ -13,6 +13,7 @@ import { BASE_URL } from './core/base-url';
 import { canMatchAuthenticated } from './core/guards/can-match-authenticated.guard';
 import { PAGE_NAVIGATION } from './core/page-navigation';
 import { PAGE_RELOAD } from './core/page-reload';
+import { NotificationService } from './core/services/notification.service';
 import { sessionInterceptor } from './core/session.interceptor';
 import { SHARED_STORAGE } from './core/shared-storage';
 import { TAB_STORAGE } from './core/tab-storage';
@@ -467,7 +468,7 @@ describe('application shell browser login session', () => {
       http.expectOne(activityUrl).flush(extended);
     });
 
-    it('does not report scrolling, pointer movement, focus or visibility changes, or synthetic events', async () => {
+    it('does not report scrolling, pointer movement, focus changes, or synthetic events', async () => {
       await startActiveSession();
       const page = fixture.nativeElement as HTMLElement;
 
@@ -476,9 +477,6 @@ describe('application shell browser login session', () => {
       userEvent(new PointerEvent('pointermove', { bubbles: true }));
       userEvent(new PointerEvent('pointerdown', { bubbles: true }));
       userEvent(new FocusEvent('focusin', { bubbles: true }));
-      const visibilityChange = new Event('visibilitychange');
-      userInput.add(visibilityChange);
-      document.dispatchEvent(visibilityChange);
       page.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a' }));
       page.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
@@ -792,6 +790,289 @@ describe('application shell browser login session', () => {
       expect(text()).not.toContain('alice');
       await passTime(20 * MINUTE);
       expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+    });
+  });
+
+  describe('returning to the tab', () => {
+    const status = { method: 'GET', url: `${API}/session` };
+    const becomeVisible = () => document.dispatchEvent(new Event('visibilitychange'));
+    const restoreFromCache = () => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    const reconnect = () => window.dispatchEvent(new Event('online'));
+    const requestInput = () => (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>('.reason')!;
+    // The backend's answer while the session has this much time left; asking does not raise the revision.
+    const leaving = (remaining: number) => ({ ...snapshot, idleExpiresAt: snapshot.serverNow + remaining });
+
+    // Timers stand still while the computer sleeps; the wall clock does not.
+    const sleep = (ms: number) => jasmine.clock().mockDate(new Date(Date.now() + ms));
+
+    for (const { name, resume } of [
+      { name: 'when it becomes visible', resume: becomeVisible },
+      { name: 'when the browser restores the page', resume: restoreFromCache },
+      { name: 'when the network returns', resume: reconnect },
+    ]) {
+      it(`holds protected use until the backend confirms the session ${name}, without extending it`, async () => {
+        await startActiveSession();
+        await passTime(5 * MINUTE);
+        requestInput().value = 'investigating an incident';
+        requestInput().focus();
+        const items: unknown[] = [];
+
+        resume();
+        await settle();
+        TestBed.inject(HttpClient).get(`${API}/request`).subscribe((response) => items.push(response));
+        press();
+
+        expect(lock()).not.toBeNull();
+        http.expectNone(`${API}/request`);
+        http.expectNone(activityUrl);
+
+        http.expectOne(status).flush(leaving(10 * MINUTE));
+        await settle();
+        http.expectOne(`${API}/request`).flush('requests');
+
+        expect(lock()).toBeNull();
+        expect(items).toEqual(['requests']);
+        expect(requestInput().value).toBe('investigating an incident');
+        expect(document.activeElement).toBe(requestInput());
+        expect(sharedSession()).toEqual({
+          sessionId: 'lineage-1',
+          localDeadline: SIGN_IN.getTime() + 15 * MINUTE,
+          revision: 1,
+        });
+      });
+    }
+
+    it('ignores a tab going into the background and an ordinary page load', async () => {
+      await startActiveSession();
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false }));
+      spyOnProperty(document, 'visibilityState').and.returnValue('hidden');
+      becomeVisible();
+      await settle();
+
+      http.expectNone(status);
+      expect(lock()).toBeNull();
+    });
+
+    it('asks once when several events report the same return', async () => {
+      await startActiveSession();
+
+      restoreFromCache();
+      becomeVisible();
+      reconnect();
+      await settle();
+
+      http.expectOne(status).flush(leaving(15 * MINUTE));
+      await settle();
+      expect(lock()).toBeNull();
+    });
+
+    it('leaves a tab alone that is still starting', async () => {
+      setUp();
+      await startAndOpenProtectedRoute();
+
+      becomeVisible();
+
+      http.expectOne({ method: 'POST', url: `${API}/session` }).flush(snapshot);
+      await settle();
+      answerNotifications();
+      expect(text()).toContain('My requests');
+    });
+
+    it('shows the time actually left when it returns during the warning', async () => {
+      await startActiveSession();
+      sleep(14 * MINUTE + 15_000);
+
+      becomeVisible();
+      http.expectOne(status).flush(leaving(45_000));
+      await passTime(0);
+
+      expect(countdown()).toBe('0:45');
+    });
+
+    it('performs the timeout logout when it returns after the deadline', async () => {
+      await startActiveSession();
+      sleep(MINUTE * 60);
+
+      becomeVisible();
+      await settle();
+      expect(lock()).not.toBeNull();
+      reject(http.expectOne(status), 'SESSION_EXPIRED');
+
+      expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+    });
+
+    it('asks again by itself once the network returns', async () => {
+      await startActiveSession();
+      becomeVisible();
+      http.expectOne(status).error(new ProgressEvent('error'));
+      await settle();
+      expect(lock()!.textContent).toContain('could not be confirmed');
+
+      reconnect();
+      http.expectOne(status).flush(leaving(15 * MINUTE));
+      await settle();
+
+      expect(lock()).toBeNull();
+    });
+
+    it('starts over when the Back button brings back a page whose session is over', async () => {
+      await startActiveSession();
+      clickLogout();
+      becomeVisible();
+      reconnect();
+      confirmLogout();
+      expect(reloadPage).not.toHaveBeenCalled();
+
+      restoreFromCache();
+
+      expect(reloadPage).toHaveBeenCalledTimes(1);
+      http.expectNone(status);
+    });
+
+    it('follows another tab that ended the session meanwhile, without asking', async () => {
+      await startActiveSession();
+      window.localStorage.setItem(SHARED_SESSION, JSON.stringify({ sessionId: 'lineage-1', ended: 'timeout' }));
+
+      becomeVisible();
+
+      expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+    });
+
+    describe('after the computer slept with the tab open', () => {
+      it('shows the right countdown within a second', async () => {
+        await startActiveSession();
+        sleep(14 * MINUTE);
+
+        await passTime(1_000);
+
+        expect(countdown()).toBe('0:59');
+      });
+
+      it('locks within a second when the deadline has passed, holding requests made before that', async () => {
+        await startActiveSession();
+        sleep(20 * MINUTE);
+
+        TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
+        press();
+        http.expectNone(`${API}/request`);
+        http.expectNone(activityUrl);
+        await passTime(1_000);
+
+        expect(lock()).not.toBeNull();
+        reject(http.expectOne(status), 'SESSION_EXPIRED');
+        expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+      });
+
+      it('renews an expired access token before it sends a request', async () => {
+        await startActiveSession();
+        tokenExpiresAt = Date.now() + 2 * MINUTE;
+        sleep(5 * MINUTE);
+
+        TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
+        await settle();
+        http.expectNone(`${API}/request`);
+
+        tokenExpiresAt = Date.now() + 15 * MINUTE;
+        renewal.next({ isAuthenticated: true });
+        renewal.complete();
+        http.expectOne(`${API}/request`).flush('requests');
+      });
+
+      it('does not count the time an answer was held up as time left', async () => {
+        await startActiveSession();
+        await passTime(MINUTE);
+        press();
+        const report = http.expectOne(activityUrl);
+        sleep(5 * MINUTE);
+
+        report.flush(extended);
+
+        expect(sharedSession().localDeadline).toBe(SIGN_IN.getTime() + 16 * MINUTE);
+      });
+    });
+  });
+
+  // The browser can deliver these before it reports what another tab did.
+  describe('work of a session that is no longer current', () => {
+    const notification = { id: 'n-1', status: 'APPROVED', targetPk: 'SECRET#1', createdAt: '2026-01-05T09:00:00Z' };
+
+    for (const { name, stored } of [
+      { name: 'another tab ended', stored: { sessionId: 'lineage-1', ended: 'logout' } },
+      {
+        name: 'a newer login replaced',
+        stored: { sessionId: 'lineage-2', localDeadline: SIGN_IN.getTime() + 15 * MINUTE, revision: 1 },
+      },
+    ]) {
+      const replaceSession = () => window.localStorage.setItem(SHARED_SESSION, JSON.stringify(stored));
+      const expectOver = () => {
+        expect(lock()).not.toBeNull();
+        expect(TestBed.inject(NotificationService).notifications()).toEqual([]);
+        expect(TestBed.inject(NotificationService).notificationCount()).toBe(0);
+      };
+
+      for (const { outcome, answer } of [
+        { outcome: 'response', answer: (request: TestRequest) => request.flush('requests') },
+        {
+          outcome: 'failure',
+          answer: (request: TestRequest) => request.flush(null, { status: 500, statusText: 'Server Error' }),
+        },
+      ]) {
+        it(`discards a business ${outcome} for a session that ${name}`, async () => {
+          await startActiveSession();
+          const outcomes: unknown[] = [];
+          TestBed.inject(HttpClient)
+            .get(`${API}/request`)
+            .subscribe({ next: (body) => outcomes.push(body), error: (error) => outcomes.push(error) });
+          replaceSession();
+
+          answer(http.expectOne(`${API}/request`));
+          await settle();
+
+          expect(outcomes).toEqual([]);
+          expectOver();
+        });
+      }
+
+      it(`sends no business request for a session that ${name}`, async () => {
+        await startActiveSession();
+        replaceSession();
+
+        TestBed.inject(HttpClient).post(`${API}/request`, {}).subscribe();
+        await settle();
+
+        expectOver();
+      });
+
+      it(`discards notifications for a session that ${name}`, async () => {
+        await startActiveSession();
+        TestBed.inject(NotificationService).loadNotifications();
+        replaceSession();
+
+        http
+          .expectOne(`${API}/notifications?limit=5`)
+          .flush({ count: 1, unreadCount: 1, items: [notification] });
+        await settle();
+
+        expectOver();
+      });
+
+      it(`discards a socket event for a session that ${name}`, async () => {
+        await startActiveSession();
+        replaceSession();
+
+        sockets[0].next({ type: 'REQUEST_STATUS_CHANGED', notification });
+        await settle();
+
+        expectOver();
+      });
+    }
+
+    it('takes a socket event for the current session', async () => {
+      await startActiveSession();
+
+      sockets[0].next({ type: 'REQUEST_STATUS_CHANGED', notification });
+
+      expect(TestBed.inject(NotificationService).notificationCount()).toBe(1);
     });
   });
 
@@ -1275,10 +1556,10 @@ describe('application shell browser login session', () => {
     it('gives the reason of the tab that ended the session when a refusal arrives before that news', async () => {
       await startActiveSession();
       press();
+      TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
       window.localStorage.setItem(SHARED_SESSION, JSON.stringify({ sessionId: 'lineage-1', ended: 'timeout' }));
 
       uncoded401(http.expectOne(`${API}/session/activity`));
-      TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
       uncoded401(http.expectOne(`${API}/request`));
 
       expect(sharedSession()).toEqual({ sessionId: 'lineage-1', ended: 'timeout' });

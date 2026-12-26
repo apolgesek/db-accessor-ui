@@ -10,6 +10,17 @@
   background: #f0f2f5;
 }
 
+// Covers the page from the start, but shows only when the answer takes a moment, so switching tabs does not flash.
+.session-lock--returning {
+  animation: session-lock-appear 0s 300ms backwards;
+}
+
+@keyframes session-lock-appear {
+  from {
+    opacity: 0;
+  }
+}
+
 .session-lock__checking {
   display: flex;
   flex-direction: column;

@@ -134,8 +134,9 @@ export class NotificationService {
       );
   }
 
-  // Connects with the current access token; call only once the browser login session is active.
-  connect(): void {
+  // Connects with the current access token; call only once the browser login session is active. Events are dropped
+  // unless that session is still current when they arrive.
+  connect(isCurrent: () => boolean): void {
     if (this.socket$) return;
 
     this.oidcService
@@ -144,7 +145,7 @@ export class NotificationService {
       .subscribe((accessToken) => {
         if (!accessToken || this.socket$) return;
 
-        this.openConnection(accessToken);
+        this.openConnection(accessToken, isCurrent);
       });
   }
 
@@ -170,7 +171,7 @@ export class NotificationService {
     this.unreadNotificationCountState.set(0);
   }
 
-  private openConnection(token: string): void {
+  private openConnection(token: string, isCurrent: () => boolean): void {
     const webSocketUrl = this.configService.webSocketUrl();
     if (!webSocketUrl) return;
 
@@ -178,7 +179,9 @@ export class NotificationService {
       `${webSocketUrl}?token=${encodeURIComponent(token)}`,
     );
     this.socketSubscription = this.socket$.subscribe({
-      next: (message) => this.receiveMessage(message),
+      next: (message) => {
+        if (isCurrent()) this.receiveMessage(message);
+      },
       error: (error) => {
         console.error('Notification websocket error', error);
         this.resetConnection();
