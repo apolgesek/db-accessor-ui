@@ -1,7 +1,17 @@
 <div class="session-lock" role="alertdialog" aria-modal="true" aria-label="Session locked">
-  @if (signingOut()) {
+  @if (switchingLogin()) {
+    <nz-spin nzSimple nzTip="Switching to your latest sign-in…" />
+  } @else if (terminating()) {
     <nz-spin nzSimple nzTip="Signing out…" />
-  } @else if (checkFailed()) {
+  } @else if (retryOffered() && storageBlocked()) {
+    <nz-alert
+      nzType="warning"
+      nzShowIcon
+      nzMessage="Browser storage stopped working"
+      nzDescription="This tab is locked because it can no longer keep in step with your other tabs. Your unsaved changes are kept for now. Allow site data for this site or free up browser storage, then try again."
+      [nzAction]="retryAction"
+    />
+  } @else if (retryOffered()) {
     <nz-alert
       nzType="warning"
       nzShowIcon

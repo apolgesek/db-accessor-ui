@@ -17,14 +17,24 @@ export class LogoutService {
   private readonly oidcSecurityService = inject(OidcSecurityService);
   private readonly navigate = inject(PAGE_NAVIGATION);
 
+  // Leaves the credentials alone.
+  clearProtectedState(): void {
+    this.notificationService.reset();
+    this.authService.clear();
+  }
+
   // Clears protected state and local credentials, then redirects through the Cognito logout to the login page,
   // which explains the reason when there is one.
   logout(reason?: LogoutReason): void {
     const auth = this.configService.auth();
 
-    this.notificationService.reset();
-    this.authService.clear();
-    this.oidcSecurityService.logoffLocal();
+    this.clearProtectedState();
+    try {
+      this.oidcSecurityService.logoffLocal();
+    } catch {
+      // The library keeps the credentials in shared storage. If that fails, the logout must still go on.
+      console.warn('The local credentials could not be cleared');
+    }
     if (reason) this.logoutReasonService.set(reason);
     else this.logoutReasonService.clear();
 
