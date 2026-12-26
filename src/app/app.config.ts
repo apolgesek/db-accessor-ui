@@ -48,6 +48,8 @@ const authFactory = (configService: ConfigService) => {
         responseType: 'code',
         silentRenew: true,
         useRefreshToken: true,
+        // With rotation off, Cognito issues a refresh token only at login, so renewals reuse it.
+        allowUnsafeReuseRefreshToken: true,
         renewTimeBeforeTokenExpiresInSeconds: 30,
         secureRoutes: [configService.apiUrl()],
         ...(authConfig.identityProviderName
