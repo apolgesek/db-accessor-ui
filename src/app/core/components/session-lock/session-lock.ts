@@ -1,4 +1,5 @@
 import { OverlayContainer } from '@angular/cdk/overlay';
+import { NgTemplateOutlet } from '@angular/common';
 import { Component, computed, inject, OnDestroy } from '@angular/core';
 import { NzAlertModule } from 'ng-zorro-antd/alert';
 import { NzButtonModule } from 'ng-zorro-antd/button';
@@ -9,7 +10,7 @@ import { SessionCoordinator } from '../../services/session-coordinator';
 // its form values survive if the session turns out to be active.
 @Component({
   selector: 'app-session-lock',
-  imports: [NzAlertModule, NzButtonModule, NzSpinModule],
+  imports: [NgTemplateOutlet, NzAlertModule, NzButtonModule, NzSpinModule],
   templateUrl: './session-lock.html',
   styleUrl: './session-lock.scss',
 })
@@ -29,6 +30,10 @@ export class SessionLock implements OnDestroy {
 
   retry(): void {
     this.sessionCoordinator.retry();
+  }
+
+  logout(): void {
+    this.sessionCoordinator.logout();
   }
 
   ngOnDestroy(): void {

@@ -9,3 +9,14 @@
   padding: 24px;
   background: #f0f2f5;
 }
+
+.session-lock__checking {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+}
+
+.session-lock__retry {
+  margin-right: 8px;
+}

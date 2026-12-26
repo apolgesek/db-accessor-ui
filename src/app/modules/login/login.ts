@@ -14,6 +14,8 @@ import { LogoutReason, LogoutReasonService } from '../../core/services/logout-re
 const REASON_MESSAGES: Record<LogoutReason, string> = {
   inactivity: 'You were signed out because of inactivity.',
   'signed-out': 'You have signed out.',
+  'signed-out-unconfirmed':
+    'You are signed out in this browser, but sign-out was not confirmed by the service. The session ends by itself after 15 minutes without activity.',
   'session-ended': 'Your session has ended. Sign in again to continue.',
   'login-expired': 'Your sign-in has expired. Sign in again to continue.',
 };
@@ -31,6 +33,7 @@ export class Login {
   private readonly logoutReason = inject(LogoutReasonService).take();
 
   logoutMessage = this.logoutReason && REASON_MESSAGES[this.logoutReason];
+  logoutConfirmed = this.logoutReason !== 'signed-out-unconfirmed';
   lastSignedInAccount = signal<LastSignedInAccount | null>(this.lastSignedInAccountService.get());
 
   login() {

@@ -20,11 +20,18 @@
       [nzAction]="retryAction"
     />
   } @else {
-    <nz-spin nzSimple nzTip="Checking whether your session is still active…" />
+    <div class="session-lock__checking">
+      <nz-spin nzSimple nzTip="Checking whether your session is still active…" />
+      <ng-container [ngTemplateOutlet]="logoutAction" />
+    </div>
   }
   <ng-template #retryAction>
     <button class="session-lock__retry" nz-button nzType="primary" type="button" (click)="retry()">
       Retry
     </button>
+    <ng-container [ngTemplateOutlet]="logoutAction" />
+  </ng-template>
+  <ng-template #logoutAction>
+    <button class="session-lock__logout" nz-button type="button" (click)="logout()">Log out</button>
   </ng-template>
 </div>
