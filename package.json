@@ -29,7 +29,7 @@
     "@angular/forms": "^20.3.0",
     "@angular/platform-browser": "^20.3.0",
     "@angular/router": "^20.3.0",
-    "angular-auth-oidc-client": "21.0.1",
+    "angular-auth-oidc-client": "22.0.4",
     "dayjs": "^1.11.19",
     "jsoneditor": "^10.4.2",
     "lodash.groupby": "^4.6.0",
