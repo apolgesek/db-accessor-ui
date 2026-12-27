@@ -24,6 +24,7 @@ import { provideNzIcons } from 'ng-zorro-antd/icon';
 import { filter, map } from 'rxjs';
 import { routes } from './app.routes';
 import { LocalStorageService } from './auth/local-storage.service';
+import { awaitRenewalsOfOtherTabs } from './auth/renewal-lock';
 import { AppAuthConfig, ConfigService } from './core';
 import { startApplication } from './core/app-startup';
 import { BASE_URL } from './core/base-url';
@@ -89,6 +90,7 @@ export const appConfig: ApplicationConfig = {
     provideEnvironmentInitializer(() => {
       inject(RouterEventsService);
     }),
+    provideEnvironmentInitializer(awaitRenewalsOfOtherTabs),
     provideAppInitializer(startApplication),
     // The session interceptor runs first, so a held request gets the access token current when it is sent.
     provideHttpClient(withInterceptors([sessionInterceptor, authInterceptor()])),

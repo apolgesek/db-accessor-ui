@@ -10,6 +10,7 @@ import { PAGE_RELOAD } from '../core/page-reload';
 import { SessionCoordinator } from '../core/services/session-coordinator';
 import { TAB_STORAGE } from '../core/tab-storage';
 import { WEB_SOCKET_FACTORY } from '../core/web-socket-factory';
+import { LocalStorageService } from './local-storage.service';
 
 const API = 'https://api.test';
 const IDP = 'https://idp.test';
@@ -32,6 +33,30 @@ interface Tab {
   coordinator: SessionCoordinator;
   storage: Map<string, string>;
   navigateAway: jasmine.Spy;
+  requestLock: LockManager['request'];
+}
+
+// A tab to which the browser has not delivered the latest changes made by other tabs. What it writes meanwhile stays
+// with it, so that it cannot overwrite those changes.
+class LateStorage extends LocalStorageService {
+  private outdated: string | null = null;
+
+  holdBack(entry: string | null): void {
+    this.outdated = entry;
+  }
+
+  deliver(): void {
+    this.outdated = null;
+  }
+
+  override read(key: string): string | null {
+    return this.outdated ?? super.read(key);
+  }
+
+  override write(key: string, value: string): void {
+    if (this.outdated === null) super.write(key, value);
+    else this.outdated = value;
+  }
 }
 
 const base64url = (bytes: Uint8Array) =>
@@ -41,16 +66,28 @@ const base64url = (bytes: Uint8Array) =>
     .replace(/=+$/, '');
 const encode = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)));
 
-async function waitFor(condition: () => boolean, what: string): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    if (condition()) return;
+async function waitFor(condition: () => boolean | Promise<boolean>, what: string): Promise<void> {
+  for (let i = 0; i < 400; i++) {
+    if (await condition()) return;
     await new Promise((resolve) => realSetTimeout(resolve, 10));
   }
   throw new Error(`Timed out waiting for ${what}`);
 }
 
-// Long enough for the library to validate a token and for a freed lock to reach the next tab.
-const settle = () => new Promise((resolve) => realSetTimeout(resolve, 100));
+const RENEWAL_LOCK = 'angular-auth-oidc-client-refresh-token-0-web-client';
+
+async function renewalLock() {
+  const { held = [], pending = [] } = await navigator.locks.query();
+  const count = (locks: LockInfo[]) => locks.filter(({ name }) => name === RENEWAL_LOCK).length;
+  return { held: count(held), pending: count(pending) };
+}
+
+// The library holds the lock until it has dealt with the answer, and a waiting tab until it has taken the tokens over.
+const renewalsEnded = () =>
+  waitFor(async () => {
+    const { held, pending } = await renewalLock();
+    return held + pending === 0;
+  }, 'the end of the renewals');
 
 // Runs the app's own configuration with the real OIDC library, storage, and Web Locks, one application per tab. The
 // storage guard reads the entry the library stores, so an upgrade that changes its format must fail here.
@@ -61,7 +98,9 @@ describe('token renewal across the tabs of one browser', () => {
   let tabs: Tab[];
   let renewals: Renewal[];
   let logins: number;
-  let tokensIssued: number;
+  // Counts on across the tests, as Cognito never issues the same token ID twice.
+  let tokensIssued = 0;
+  let landingPages: number;
   let nonce: string | null;
 
   async function tokensOf(sessionId: string, idTokenClaims = {}) {
@@ -116,6 +155,9 @@ describe('token renewal across the tabs of one browser', () => {
         return answerTokenRequest(new URLSearchParams(req.body as string), req.url);
       case `${API}/session`:
         return req.method === 'DELETE' ? NEVER : reply(sessionOf(req));
+      case `${API}/request`:
+        landingPages++;
+        return NEVER;
       default:
         return NEVER;
     }
@@ -158,7 +200,7 @@ describe('token renewal across the tabs of one browser', () => {
   }
 
   // Loads the page: in a new tab, or on the return from the identity provider.
-  async function openTab(): Promise<Tab> {
+  async function openTab(oidcStorage = new LocalStorageService()): Promise<Tab> {
     const storage = new Map<string, string>();
     const navigateAway = jasmine.createSpy('navigateAway');
     const app = await createApplication(
@@ -166,6 +208,7 @@ describe('token renewal across the tabs of one browser', () => {
         providers: [
           provideLocationMocks(),
           { provide: HttpBackend, useValue: { handle } },
+          { provide: LocalStorageService, useValue: oidcStorage },
           {
             provide: TAB_STORAGE,
             useValue: {
@@ -186,6 +229,7 @@ describe('token renewal across the tabs of one browser', () => {
       coordinator: app.injector.get(SessionCoordinator),
       storage,
       navigateAway,
+      requestLock: navigator.locks.request,
     };
     tabs.push(tab);
     return tab;
@@ -197,7 +241,13 @@ describe('token renewal across the tabs of one browser', () => {
     tab.app.destroy();
   }
 
-  // Goes through the library's own sign-in, so the stored entry is the one it writes. Returns the tab that signed in.
+  // The tabs share one window, so its locks belong to the tab opened last unless a test chooses another.
+  function useLocksOf(tab: Tab): void {
+    navigator.locks.request = tab.requestLock;
+  }
+
+  // Goes through the library's own sign-in, so the stored entry is the one it writes. Returns the tab that signed in,
+  // once its landing page has loaded: the page's request would otherwise go out at any point of the test.
   async function signIn(): Promise<Tab> {
     const loginPage = await openTab();
     let authorizeUrl = '';
@@ -208,8 +258,10 @@ describe('token renewal across the tabs of one browser', () => {
     const params = new URL(authorizeUrl).searchParams;
     nonce = params.get('nonce');
     window.history.replaceState({}, '', `/?code=code-1&state=${encodeURIComponent(params.get('state')!)}`);
+    const landed = landingPages;
     const tab = await openTab();
     expect(tab.coordinator.state()).toBe('active');
+    await waitFor(() => landingPages > landed, 'the landing page');
     return tab;
   }
 
@@ -241,7 +293,7 @@ describe('token renewal across the tabs of one browser', () => {
     tabs = [];
     renewals = [];
     logins = 0;
-    tokensIssued = 0;
+    landingPages = 0;
     nonce = null;
     jasmine.clock().install().mockDate(new Date('2026-01-05T09:00:00Z'));
   });
@@ -249,11 +301,14 @@ describe('token renewal across the tabs of one browser', () => {
   afterEach(async () => {
     // Frees the lock for the next test.
     renewals.forEach((renewal) => renewal.reject(503, 'unavailable'));
-    await settle();
-    jasmine.clock().uninstall();
-    [...tabs].forEach(closeTab);
-    window.history.replaceState({}, '', originalUrl);
-    window.localStorage.clear();
+    try {
+      await renewalsEnded();
+    } finally {
+      jasmine.clock().uninstall();
+      [...tabs].forEach(closeTab);
+      window.history.replaceState({}, '', originalUrl);
+      window.localStorage.clear();
+    }
   });
 
   it('sends one request when all tabs reach the renewal time together, again and again', async () => {
@@ -262,23 +317,62 @@ describe('token renewal across the tabs of one browser', () => {
     for (const round of [1, 2, 3]) {
       const before = stored().authzData;
       const renewal = await startRenewal();
-      await settle();
-      expect(renewals.length).toBe(round);
       expect(renewal.refreshToken).toBe('refresh-lineage-1');
 
       await renewal.answer();
-      await waitFor(() => stored().authzData !== before, 'the renewed tokens');
-      await settle();
+      await renewalsEnded();
       jasmine.clock().tick(8_000);
-      await settle();
+      await renewalsEnded();
 
       expect(renewals.length).toBe(round);
+      expect(stored().authzData).not.toBe(before);
       for (const tab of open) {
         expect(await accessTokenOf(tab)).toBe(stored().authzData);
         expect(tab.oidc.authenticated().isAuthenticated).toBeTrue();
         expect(tab.coordinator.state()).toBe('active');
       }
     }
+  });
+
+  // One tab renewed and passed the lock to the other, which does not see the renewed tokens yet.
+  async function passLockEarly(): Promise<{ late: Tab; storage: LateStorage }> {
+    const storage = new LateStorage();
+    const [first, late] = [await signIn(), await openTab(storage)];
+    useLocksOf(first);
+    const renewal = await startRenewal();
+    useLocksOf(late);
+    late.oidc.forceRefreshSession().subscribe({ error: () => undefined });
+    await waitFor(async () => (await renewalLock()).pending === 1, 'the other tab to queue');
+    storage.holdBack(storedEntry());
+
+    await renewal.answer();
+    await waitFor(async () => (await renewalLock()).pending === 0, 'the lock to reach the other tab');
+    return { late, storage };
+  }
+
+  it('waits for the renewed tokens when the lock reaches a tab before they do', async () => {
+    const { late, storage } = await passLockEarly();
+    storage.deliver();
+    window.dispatchEvent(new StorageEvent('storage', { key: '0-web-client' }));
+    await waitFor(async () => renewals.length > 1 || (await renewalLock()).held === 0, 'the other tab');
+
+    expect(renewals.length).toBe(1);
+    expect(await accessTokenOf(late)).toBe(stored().authzData);
+    expect(late.oidc.authenticated().isAuthenticated).toBeTrue();
+    expect(late.coordinator.state()).toBe('active');
+  });
+
+  it('renews itself, and frees the lock, when the renewed tokens of the other tab do not arrive', async () => {
+    const { storage } = await passLockEarly();
+    await waitFor(() => {
+      jasmine.clock().tick(1_000);
+      return renewals.length === 2;
+    }, 'a renewal by the other tab');
+    storage.deliver();
+    renewals[1].reject(503, 'unavailable');
+
+    await renewalsEnded();
+    expect(renewals.length).toBe(2);
   });
 
   it('keeps the credentials cleared when a renewal ends after the logout', async () => {
@@ -289,7 +383,7 @@ describe('token renewal across the tabs of one browser', () => {
     const cleared = storedEntry();
     expect(cleared).not.toContain('lineage-1');
     await renewal.answer();
-    await settle();
+    await renewalsEnded();
 
     expect(storedEntry()).toBe(cleared);
   });
@@ -308,7 +402,7 @@ describe('token renewal across the tabs of one browser', () => {
       expect(newer).toContain('refresh-lineage-2');
 
       await end(renewal);
-      await settle();
+      await renewalsEnded();
 
       expect(storedEntry()).toBe(newer);
       expect(stale.navigateAway).not.toHaveBeenCalled();
@@ -322,7 +416,7 @@ describe('token renewal across the tabs of one browser', () => {
     renewal.reject(400, 'invalid_grant');
     // The browser reports a change only to other windows, and these tabs share one.
     window.dispatchEvent(new StorageEvent('storage', { key: 'test:session' }));
-    await settle();
+    await renewalsEnded();
 
     expect(storedEntry()).not.toContain('lineage-1');
     for (const tab of open) {
