@@ -1,6 +1,20 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { catchError, Observable, of, Subject, Subscription, take, tap, throwError } from 'rxjs';
+import {
+  catchError,
+  concat,
+  defer,
+  NEVER,
+  Observable,
+  of,
+  retry,
+  Subscription,
+  switchMap,
+  take,
+  tap,
+  throwError,
+  timer,
+} from 'rxjs';
 import { ConfigService } from './config.service';
 import { OidcSecurityService } from 'angular-auth-oidc-client';
 import { BASE_URL } from '../base-url';
@@ -43,7 +57,16 @@ export type MarkNotificationsReadResponse = {
   items: RequestNotification[];
 };
 
+// What the notification connection needs to know about the browser login session.
+export type NotificationSession = {
+  // Emits once the session is usable and the access token is fresh.
+  readyForRequests(): Observable<unknown>;
+  isCurrent(): boolean;
+};
+
 const LATEST_NOTIFICATIONS_LIMIT = 5;
+const MIN_RECONNECT_DELAY_MS = 1_000;
+const MAX_RECONNECT_DELAY_MS = 60_000;
 
 @Injectable({
   providedIn: 'root',
@@ -56,8 +79,7 @@ export class NotificationService {
   private readonly webSocketFactory = inject(WEB_SOCKET_FACTORY);
   private readonly notificationState = signal<RequestNotification[]>([]);
   private readonly unreadNotificationCountState = signal(0);
-  private socket$: Subject<RequestStatusChangedMessage> | null = null;
-  private socketSubscription?: Subscription;
+  private connection?: Subscription;
 
   notifications = this.notificationState.asReadonly();
   unreadNotifications = computed(() =>
@@ -134,34 +156,40 @@ export class NotificationService {
       );
   }
 
-  // Connects with the current access token; call only once the browser login session is active. Events are dropped
-  // unless that session is still current when they arrive.
-  connect(isCurrent: () => boolean): void {
-    if (this.socket$) return;
+  // Stays connected until `closeConnection`; call only once the browser login session is active. API Gateway closes a
+  // connection after 10 minutes without traffic, and any connection after 2 hours, so a lost one is opened again.
+  // Events are dropped unless the session is still current when they arrive.
+  connect(session: NotificationSession): void {
+    if (this.connection || !this.configService.webSocketUrl()) return;
 
-    this.oidcService
-      .getAccessToken()
-      .pipe(take(1))
-      .subscribe((accessToken) => {
-        if (!accessToken || this.socket$) return;
+    let failures = 0;
+    let wasLost = false;
+    const onOpen = () => {
+      failures = 0;
+      // Nothing is delivered between two connections.
+      if (wasLost) this.loadNotifications();
+    };
 
-        this.openConnection(accessToken, isCurrent);
+    this.connection = concat(
+      defer(() => this.openSocket(session, onOpen)),
+      throwError(() => new Error('Notification connection closed')),
+    )
+      .pipe(
+        retry({
+          delay: () => {
+            wasLost = true;
+            return timer(Math.min(MIN_RECONNECT_DELAY_MS * 2 ** failures++, MAX_RECONNECT_DELAY_MS));
+          },
+        }),
+      )
+      .subscribe((message) => {
+        if (session.isCurrent()) this.receiveMessage(message);
       });
   }
 
-  getMessages(): Observable<RequestStatusChangedMessage | null> {
-    if (!this.socket$) return of(null);
-
-    return this.socket$.asObservable();
-  }
-
   closeConnection(): void {
-    if (!this.socket$) return;
-
-    this.socketSubscription?.unsubscribe();
-    this.socket$.complete();
-    this.socket$ = null;
-    this.socketSubscription = undefined;
+    this.connection?.unsubscribe();
+    this.connection = undefined;
   }
 
   // The session ended: nothing it loaded may stay visible.
@@ -171,23 +199,23 @@ export class NotificationService {
     this.unreadNotificationCountState.set(0);
   }
 
-  private openConnection(token: string, isCurrent: () => boolean): void {
-    const webSocketUrl = this.configService.webSocketUrl();
-    if (!webSocketUrl) return;
-
-    this.socket$ = this.webSocketFactory<RequestStatusChangedMessage>(
-      `${webSocketUrl}?token=${encodeURIComponent(token)}`,
+  private openSocket(
+    session: NotificationSession,
+    onOpen: () => void,
+  ): Observable<RequestStatusChangedMessage> {
+    return session.readyForRequests().pipe(
+      take(1),
+      switchMap(() => this.oidcService.getAccessToken().pipe(take(1))),
+      switchMap((accessToken) =>
+        // The stored token can already belong to a newer login, and a session that is over never reconnects.
+        session.isCurrent()
+          ? this.webSocketFactory<RequestStatusChangedMessage>(
+              `${this.configService.webSocketUrl()}?token=${encodeURIComponent(accessToken)}`,
+              onOpen,
+            )
+          : NEVER,
+      ),
     );
-    this.socketSubscription = this.socket$.subscribe({
-      next: (message) => {
-        if (isCurrent()) this.receiveMessage(message);
-      },
-      error: (error) => {
-        console.error('Notification websocket error', error);
-        this.resetConnection();
-      },
-      complete: () => this.resetConnection(),
-    });
   }
 
   private receiveMessage(message: RequestStatusChangedMessage): void {
@@ -243,11 +271,5 @@ export class NotificationService {
           : notification,
       ),
     );
-  }
-
-  private resetConnection(): void {
-    this.socketSubscription?.unsubscribe();
-    this.socket$ = null;
-    this.socketSubscription = undefined;
   }
 }
