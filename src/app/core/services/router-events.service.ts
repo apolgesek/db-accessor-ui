@@ -8,6 +8,7 @@ import {
   NavigationStart,
   Router,
 } from '@angular/router';
+import { NzMessageService } from 'ng-zorro-antd/message';
 import { filter, map } from 'rxjs/operators';
 import { SpinnerService } from './spinner.service';
 
@@ -15,6 +16,7 @@ import { SpinnerService } from './spinner.service';
 export class RouterEventsService {
   private readonly spinner = inject(SpinnerService);
   private readonly router = inject(Router);
+  private readonly messageService = inject(NzMessageService);
   private _skeletonType: number | null = 1;
 
   get skeletonType() {
@@ -52,6 +54,10 @@ export class RouterEventsService {
         ) {
           this.spinner.setIsLoading(false);
           this._skeletonType = null;
+        }
+        // The user stays on the page they were on. A logout cancels the navigation instead, so it shows nothing here.
+        if (e instanceof NavigationError) {
+          this.messageService.error('The page could not be loaded. Try again or reload the app.');
         }
       });
   }
