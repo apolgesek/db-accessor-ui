@@ -1,17 +1,12 @@
 import { inject } from '@angular/core';
 import { LocalStorageService } from './local-storage.service';
+import { TokenVersion, tokenVersionOf } from './stored-login';
 
 // The OIDC library's Web Lock for token renewals. The rest of the name is the key of its storage entry.
 const LOCK_PREFIX = 'angular-auth-oidc-client-refresh-token-';
 const ANNOUNCEMENT_PREFIX = 'token-renewal:';
 // Only for a renewal that never arrives, as when another tab overwrote it. The tab then renews once more.
 const DELIVERY_LIMIT_MS = 5_000;
-
-// Identifies the stored tokens without revealing them.
-interface TokenVersion {
-  tokenId: string;
-  expiresAt: number;
-}
 
 interface Announcement {
   key: string;
@@ -58,7 +53,7 @@ export function awaitRenewalsOfOtherTabs(): void {
     }
 
     const key = name.slice(LOCK_PREFIX.length);
-    const storedVersion = () => versionOf(storage.read(key));
+    const storedVersion = () => tokenVersionOf(storage.read(key));
     return request.call(locks, name, async (lock: Lock | null) => {
       const announcements = await readAnnouncements(locks, key);
       await waitForStorage(key, () => !announcements.some((renewal) => isOnItsWay(renewal, storedVersion())));
@@ -108,14 +103,4 @@ function waitForStorage(key: string, condition: () => boolean): Promise<void> {
     const limit = setTimeout(finish, DELIVERY_LIMIT_MS);
     window.addEventListener('storage', check);
   });
-}
-
-function versionOf(entry: string | null): TokenVersion | null {
-  try {
-    const { authzData, access_token_expires_at: expiresAt } = JSON.parse(entry ?? '{}');
-    const payload = authzData.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    return { tokenId: JSON.parse(atob(payload)).jti, expiresAt };
-  } catch {
-    return null;
-  }
 }

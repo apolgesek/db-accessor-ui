@@ -1299,6 +1299,53 @@ describe('application shell browser login session', () => {
       expect(await returnToLoginPage()).toContain('Your sign-in has expired');
     });
 
+    it('fails only the request when its access token had expired and could not be renewed', async () => {
+      await startActiveSession();
+      tokenExpiresAt = Date.now();
+      const before = sharedSession();
+      let error: HttpErrorResponse | undefined;
+      TestBed.inject(HttpClient)
+        .get(`${API}/request`)
+        .subscribe({ error: (failure: HttpErrorResponse) => (error = failure) });
+      renewal.error(new Error('the token endpoint does not answer'));
+      const request = http.expectOne(`${API}/request`);
+      // The renewal can still succeed while the backend refuses the token this request was sent with.
+      tokenExpiresAt = Date.now() + 15 * MINUTE;
+
+      uncoded401(request);
+      await settle();
+
+      expect(error?.status).toBe(401);
+      expect(sharedSession()).toEqual(before);
+      expect(navigateAway).not.toHaveBeenCalled();
+      expect(text()).toContain('My requests');
+    });
+
+    it('logs out when a request with an expired access token is refused after the credentials were dropped', async () => {
+      await startActiveSession();
+      tokenExpiresAt = Date.now();
+      TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
+      authenticated.set({ isAuthenticated: false });
+      renewal.error(new Error('no refresh token found, please login'));
+
+      uncoded401(http.expectOne(`${API}/request`));
+      await settle();
+
+      expect(await returnToLoginPage()).toContain('Your sign-in has expired');
+    });
+
+    it('logs out when the backend refuses the session of a request with an expired access token', async () => {
+      await startActiveSession();
+      tokenExpiresAt = Date.now();
+      TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
+      renewal.error(new Error('the token endpoint does not answer'));
+
+      reject(http.expectOne(`${API}/request`), 'SESSION_EXPIRED');
+      await settle();
+
+      expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+    });
+
     it('leaves the session as it is when a business request finds the session store unavailable', async () => {
       await startActiveSession();
       const before = sharedSession();
