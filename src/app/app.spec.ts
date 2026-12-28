@@ -1083,11 +1083,11 @@ describe('application shell browser login session', () => {
     TestBed.inject(HttpClient).post(tokenEndpoint, 'grant_type=refresh_token&client_id=web-client&refresh_token=fake');
 
   describe('session ended by the backend or the login', () => {
-    for (const { code, message } of [
-      { code: 'SESSION_EXPIRED', message: 'signed out because of inactivity' },
-      { code: 'SESSION_REVOKED', message: 'You have signed out' },
-      { code: 'SESSION_REQUIRED', message: 'Your session has ended' },
-      { code: 'LOGIN_REQUIRED', message: 'Your session has ended' },
+    for (const { code, message, ended } of [
+      { code: 'SESSION_EXPIRED', message: 'signed out because of inactivity', ended: 'timeout' },
+      { code: 'SESSION_REVOKED', message: 'You have signed out', ended: 'logout' },
+      { code: 'SESSION_REQUIRED', message: 'Your session has ended', ended: 'session-ended' },
+      { code: 'LOGIN_REQUIRED', message: 'Your session has ended', ended: 'session-ended' },
     ]) {
       it(`logs out with its own reason when an activity report is answered with ${code}`, async () => {
         await startActiveSession();
@@ -1100,6 +1100,21 @@ describe('application shell browser login session', () => {
         await passTime(20 * MINUTE);
 
         http.expectNone(activityUrl);
+        expect(await returnToLoginPage()).toContain(message);
+      });
+
+      it(`logs out every tab with its own reason when a business request is answered with ${code}`, async () => {
+        await startActiveSession();
+        TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
+        TestBed.inject(HttpClient).get(`${API}/accounts`).subscribe();
+        const other = http.expectOne(`${API}/accounts`);
+
+        reject(http.expectOne(`${API}/request`), code);
+        await settle();
+
+        expect(other.cancelled).toBeTrue();
+        expect(sharedSession()).toEqual({ sessionId: 'lineage-1', ended });
+        expect(text()).not.toContain('My requests');
         expect(await returnToLoginPage()).toContain(message);
       });
     }
@@ -1176,13 +1191,24 @@ describe('application shell browser login session', () => {
       expect(await returnToLoginPage()).toContain('Your sign-in has expired');
     });
 
-    it('logs out with the reason of the code when a business request is refused', async () => {
+    it('leaves the session as it is when a business request finds the session store unavailable', async () => {
       await startActiveSession();
+      const before = sharedSession();
+      let error: HttpErrorResponse | undefined;
+      TestBed.inject(HttpClient)
+        .get(`${API}/request`)
+        .subscribe({ error: (failure: HttpErrorResponse) => (error = failure) });
+
+      unavailable(http.expectOne(`${API}/request`));
+      await settle();
+
+      expect(error?.status).toBe(503);
+      expect(lock()).toBeNull();
+      expect(text()).toContain('My requests');
+      expect(sharedSession()).toEqual(before);
+      expect(navigateAway).not.toHaveBeenCalled();
       TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
-
-      reject(http.expectOne(`${API}/request`), 'SESSION_EXPIRED');
-
-      expect(await returnToLoginPage()).toContain('signed out because of inactivity');
+      http.expectOne(`${API}/request`).flush('requests');
     });
 
     it('leaves other business errors to the caller', async () => {
