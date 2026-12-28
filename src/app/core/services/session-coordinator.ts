@@ -1,9 +1,7 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { inject, Injectable, NgZone, OnDestroy, signal } from '@angular/core';
-import { OidcSecurityService } from 'angular-auth-oidc-client';
 import {
   catchError,
-  defer,
   from,
   lastValueFrom,
   map,
@@ -14,12 +12,12 @@ import {
   share,
   Subscription,
   switchMap,
-  take,
   takeUntil,
   tap,
   timeout,
 } from 'rxjs';
 import { LocalStorageService } from '../../auth/local-storage.service';
+import { StoredLogin } from '../../auth/stored-login';
 import {
   ConfirmedSession,
   isSessionRejectionCode,
@@ -41,9 +39,6 @@ export type SessionState =
 const WARNING_MS = 2 * 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const INVALIDATION_TIMEOUT_MS = 3_000;
-const RENEWAL_TIMEOUT_MS = 10_000;
-// Leaves time for the request to arrive before the token expires. The OIDC library renews earlier than this.
-const TOKEN_EXPIRY_MARGIN_MS = 5_000;
 
 const REJECTION_REASONS: Record<SessionRejectionCode, LogoutReason> = {
   SESSION_EXPIRED: 'inactivity',
@@ -67,13 +62,6 @@ const REASONS_BY_SHARED_ENDING: Record<SharedEnding, LogoutReason> = {
   'login-expired': 'login-expired',
 };
 
-// The value the OIDC library reads from storage, which it emits synchronously. Undefined when reading fails.
-function readNow<T>(source: Observable<T>): T | undefined {
-  let value: T | undefined;
-  source.pipe(take(1)).subscribe({ next: (stored) => (value = stored), error: () => undefined });
-  return value;
-}
-
 // One per tab. Establishes the browser login session at startup, and follows the idle deadline from the latest
 // session response: warns during its final two minutes and locks the tab when it passes. The local deadline only
 // decides when to ask; the backend decides whether the session expired. Deadlines and logouts are shared with the
@@ -86,7 +74,7 @@ export class SessionCoordinator implements OnDestroy {
   private readonly sharedSession = inject(SharedSessionService);
   private readonly logoutService = inject(LogoutService);
   private readonly logoutReasonService = inject(LogoutReasonService);
-  private readonly oidcSecurityService = inject(OidcSecurityService);
+  private readonly storedLogin = inject(StoredLogin);
   private readonly oidcStorage = inject(LocalStorageService);
   private readonly reloadPage = inject(PAGE_RELOAD);
   private readonly zone = inject(NgZone);
@@ -143,7 +131,7 @@ export class SessionCoordinator implements OnDestroy {
   // Called once the OIDC login is confirmed: fresh login, reload, or a new tab.
   start(): void {
     this.logoutReasonService.clear();
-    this.loginSessionId = this.credentialsSessionId();
+    this.loginSessionId = this.storedLogin.sessionId();
     this.oidcStorage.restrictTo(this.loginSessionId);
     this.establish();
   }
@@ -165,7 +153,7 @@ export class SessionCoordinator implements OnDestroy {
   // to end the session too. The access token is not kept beyond that single attempt.
   logout(): void {
     const sessionId = this.currentSessionId();
-    const accessToken = this.accessToken();
+    const accessToken = this.storedLogin.accessToken();
     if (!this.endInEveryTab('signed-out')) return;
 
     this.logoutService.clearLogin();
@@ -188,6 +176,14 @@ export class SessionCoordinator implements OnDestroy {
     const code: unknown = error.error?.code;
     if (isSessionRejectionCode(code)) this.end(REJECTION_REASONS[code]);
     else if (!code) this.endExpiredLogin();
+  }
+
+  // The same for a business request. One that was sent with an expired token, because the renewal failed or took too
+  // long, fails on its own while the login can still be renewed.
+  endIfRefused(error: unknown, sentWithExpiredToken: boolean): void {
+    if (sentWithExpiredToken && this.isAwaitingRenewal(error)) return;
+
+    this.endIfUnauthorized(error);
   }
 
   // The login can no longer renew its tokens, so no server call could be authenticated either.
@@ -213,8 +209,8 @@ export class SessionCoordinator implements OnDestroy {
   // refusal of an expired one cannot be told from the end of the login. Synchronously when both already hold.
   readyForRequests(): Observable<unknown> {
     return this.isUsable()
-      ? this.tokenRenewed()
-      : from(this.whenUsable()).pipe(switchMap(() => this.tokenRenewed()));
+      ? this.storedLogin.tokenRenewed()
+      : from(this.whenUsable()).pipe(switchMap(() => this.storedLogin.tokenRenewed()));
   }
 
   whenUsable(): Promise<void> {
@@ -237,7 +233,7 @@ export class SessionCoordinator implements OnDestroy {
   // The user may have signed in again in another tab meanwhile. That login must survive, so this tab joins it
   // instead of redirecting through the Cognito logout.
   private leaveAfterLogout(sessionId: string | null, reason: LogoutReason): void {
-    const owner = this.credentialsSessionId();
+    const owner = this.storedLogin.sessionId();
     if (owner && owner !== sessionId) this.switchToNewerLogin();
     else this.logoutService.redirectToLogin(reason);
   }
@@ -336,7 +332,7 @@ export class SessionCoordinator implements OnDestroy {
   // A newer login owns the shared credentials from the moment it completes, before its session is recorded. For a
   // tab that is still starting only the credentials tell, as the record can also be left from an earlier login.
   private isReplaced(shared: SharedSession | null): boolean {
-    const owner = this.credentialsSessionId();
+    const owner = this.storedLogin.sessionId();
     if (owner && this.loginSessionId && owner !== this.loginSessionId) return true;
 
     return Boolean(this.deadline && shared && shared.sessionId !== this.deadline.sessionId);
@@ -345,22 +341,6 @@ export class SessionCoordinator implements OnDestroy {
   // Null for a tab without a login, and once the session is over.
   private currentSessionId(): string | null {
     return this.deadline?.sessionId ?? this.loginSessionId;
-  }
-
-  // The backend uses the access token's `origin_jti` as the session ID. Null when a logout cleared the credentials.
-  private credentialsSessionId(): string | null {
-    const { origin_jti: sessionId } = this.accessTokenPayload();
-    return typeof sessionId === 'string' ? sessionId : null;
-  }
-
-  // The access token in shared storage; empty when there is none.
-  private accessToken(): string {
-    return readNow(this.oidcSecurityService.getAccessToken()) ?? '';
-  }
-
-  // The claims of the access token in shared storage; empty when there is none.
-  private accessTokenPayload(): Record<string, unknown> {
-    return readNow<Record<string, unknown>>(this.oidcSecurityService.getPayloadFromAccessToken()) ?? {};
   }
 
   // The newer login owns the shared credentials now, so they stay untouched. Reloading discards everything that
@@ -416,38 +396,19 @@ export class SessionCoordinator implements OnDestroy {
     this.checkStatus();
   }
 
-  // Asks once at a time. While the tab is usable its known deadline stands until the answer arrives.
+  // Asks once at a time. While the tab is usable its known deadline stands until the answer arrives. An idle session
+  // can reach its deadline just as its access token expires, and a hidden tab's timers run too rarely to renew it in
+  // time. An expired token is refused before the session is looked at, so it is renewed first.
   private checkStatus(): void {
     if (this.statusCheck && !this.statusCheck.closed) return;
 
     this.retryOfferedSignal.set(false);
-    this.statusCheck = this.tokenRenewed()
+    this.statusCheck = this.storedLogin.tokenRenewed()
       .pipe(
         switchMap(() => this.sessionHttp.getStatus().pipe(this.applyAnswer())),
         takeUntil(this.ended),
       )
       .subscribe({ error: () => this.retryOfferedSignal.set(true) });
-  }
-
-  // An idle session can reach its deadline just as its access token expires, and a hidden tab's timers run too rarely
-  // to renew it in time. An expired token is refused before the session is looked at, so it is renewed first; the OIDC
-  // library takes over the tokens of another tab that is already renewing. Emits anyway when that fails or takes too
-  // long: the backend's answer decides, as this browser's clock may be wrong about the token.
-  private tokenRenewed(): Observable<unknown> {
-    return defer(() =>
-      this.isTokenExpired()
-        ? this.oidcSecurityService.forceRefreshSession().pipe(
-            timeout(RENEWAL_TIMEOUT_MS),
-            catchError(() => of(undefined)),
-          )
-        : of(undefined),
-    );
-  }
-
-  // False without a token, as there is nothing to renew then.
-  private isTokenExpired(): boolean {
-    const { exp } = this.accessTokenPayload();
-    return typeof exp === 'number' && exp * 1_000 - Date.now() <= TOKEN_EXPIRY_MARGIN_MS;
   }
 
   // Applies the backend's answer about a running session. Errors reach the caller only while the session goes on.
@@ -466,14 +427,9 @@ export class SessionCoordinator implements OnDestroy {
   }
 
   // After sleep the access token can expire before the OIDC library renews it, and Cognito then refuses it without
-  // a code. That says nothing about the login while the library still holds credentials to renew. It drops them
-  // when a renewal fails for good, and from then on no request can succeed.
+  // a code. That says nothing about the login while the library still holds credentials to renew.
   private isAwaitingRenewal(error: unknown): boolean {
-    return (
-      error instanceof HttpErrorResponse &&
-      !error.error?.code &&
-      this.oidcSecurityService.authenticated().isAuthenticated
-    );
+    return error instanceof HttpErrorResponse && !error.error?.code && this.storedLogin.isRenewable();
   }
 
   private end(reason: LogoutReason): void {

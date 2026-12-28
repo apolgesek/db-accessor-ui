@@ -369,11 +369,42 @@ describe('token renewal across the tabs of one browser', () => {
       return renewals.length === 2;
     }, 'a renewal by the other tab');
     storage.deliver();
-    renewals[1].reject(503, 'unavailable');
+    renewals[1].reject(400, 'invalid_request');
 
     await renewalsEnded();
     expect(renewals.length).toBe(2);
   });
+
+  for (const status of [429, 503]) {
+    it(`keeps the login of every tab while the token endpoint answers ${status}, and renews once it recovers`, async () => {
+      const open = [await signIn(), await openTab()];
+      const before = stored().authzData;
+      (await startRenewal()).reject(status, 'unavailable');
+
+      // Longer than the library lets a single renewal take.
+      for (let elapsed = 0; elapsed < 60_000; elapsed += 1_000) {
+        jasmine.clock().tick(1_000);
+        await new Promise((resolve) => realSetTimeout(resolve));
+        renewals.forEach((renewal) => renewal.reject(status, 'unavailable'));
+      }
+      expect(stored().authzData).toBe(before);
+      for (const tab of open) {
+        expect(tab.oidc.authenticated().isAuthenticated).toBeTrue();
+        expect(tab.coordinator.state()).toBe('active');
+      }
+
+      const failed = renewals.length;
+      await waitFor(() => {
+        jasmine.clock().tick(1_000);
+        return renewals.length > failed;
+      }, 'another attempt');
+      expect(renewals[failed].refreshToken).toBe('refresh-lineage-1');
+      await renewals[failed].answer();
+      await renewalsEnded();
+      expect(stored().authzData).not.toBe(before);
+      for (const tab of open) expect(await accessTokenOf(tab)).toBe(stored().authzData);
+    });
+  }
 
   it('keeps the credentials cleared when a renewal ends after the logout', async () => {
     const tab = await signIn();

@@ -1,5 +1,6 @@
 import { Injectable } from '@angular/core';
 import { AbstractSecurityStorage } from 'angular-auth-oidc-client';
+import { entryBelongsTo } from './stored-login';
 
 // The OIDC library's storage, shared by every tab. The library keeps its whole state, credentials included, in one
 // entry, and writes it whenever a token renewal ends, however long ago the login it belongs to was replaced.
@@ -20,7 +21,7 @@ export class LocalStorageService implements AbstractSecurityStorage {
   }
 
   write(key: string, value: string): void {
-    if (this.sessionId && !belongsTo(this.sessionId, localStorage.getItem(key))) return;
+    if (this.sessionId && !entryBelongsTo(this.sessionId, localStorage.getItem(key))) return;
 
     localStorage.setItem(key, value);
   }
@@ -32,21 +33,4 @@ export class LocalStorageService implements AbstractSecurityStorage {
   clear(): void {
     localStorage.clear();
   }
-}
-
-// The library stores the access token twice. It removes the copies one by one when it clears a login, and replaces them
-// one by one during a sign-in, so every copy present must be the session's own. False without any.
-function belongsTo(sessionId: string, entry: string | null): boolean {
-  try {
-    const { authzData, authnResult } = JSON.parse(entry ?? '{}');
-    const accessTokens: string[] = [authzData, authnResult?.access_token].filter(Boolean);
-    return accessTokens.length > 0 && accessTokens.every((token) => sessionIdOf(token) === sessionId);
-  } catch {
-    return false;
-  }
-}
-
-function sessionIdOf(accessToken: string): unknown {
-  const payload = accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-  return JSON.parse(atob(payload)).origin_jti;
 }

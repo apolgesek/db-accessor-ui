@@ -1,6 +1,7 @@
 import { HttpErrorResponse, HttpInterceptorFn, HttpRequest } from '@angular/common/http';
 import { inject, Injector } from '@angular/core';
-import { filter, switchMap, takeUntil, tap } from 'rxjs';
+import { catchError, defer, filter, switchMap, takeUntil, tap, throwError } from 'rxjs';
+import { StoredLogin } from '../auth/stored-login';
 import { ConfigService } from './services/config.service';
 import { SessionCoordinator } from './services/session-coordinator';
 
@@ -21,6 +22,11 @@ export const sessionInterceptor: HttpInterceptorFn = (req, next) => {
           if (isRefreshTokenRejected(error)) coordinator.endExpiredLogin();
         },
       }),
+      // The library tries again after a network failure, but drops the credentials on any other. Once the session is
+      // over it must stop trying.
+      catchError((error: unknown) =>
+        throwError(() => (isTemporary(error) && coordinator.isCurrent() ? asNetworkFailure(error) : error)),
+      ),
     );
   }
 
@@ -28,16 +34,23 @@ export const sessionInterceptor: HttpInterceptorFn = (req, next) => {
 
   // Resolved only here: the coordinator reads BASE_URL, which is not known until config.json has loaded.
   const sessionCoordinator = injector.get(SessionCoordinator);
+  const storedLogin = injector.get(StoredLogin);
+  const send = defer(() => {
+    // Noted now: the token can be renewed while the backend refuses the one this request carries.
+    const tokenExpired = storedLogin.isTokenExpired();
+    return next(req).pipe(
+      tap({
+        error: (error: unknown) => {
+          if (sessionCoordinator.isCurrent()) sessionCoordinator.endIfRefused(error, tokenExpired);
+        },
+      }),
+    );
+  });
   return sessionCoordinator.readyForRequests().pipe(
     // Checked before sending too: the request would carry the credentials of a newer login.
     filter(() => sessionCoordinator.isCurrent()),
-    switchMap(() => next(req)),
+    switchMap(() => send),
     filter(() => sessionCoordinator.isCurrent()),
-    tap({
-      error: (error: unknown) => {
-        if (sessionCoordinator.isCurrent()) sessionCoordinator.endIfUnauthorized(error);
-      },
-    }),
     takeUntil(sessionCoordinator.ended),
   );
 };
@@ -52,6 +65,15 @@ function isTokenRenewal(req: HttpRequest<unknown>): boolean {
 
 function isRefreshTokenRejected(error: unknown): boolean {
   return error instanceof HttpErrorResponse && error.error?.error === 'invalid_grant';
+}
+
+// The token endpoint is throttled or down, which says nothing about the refresh token.
+function isTemporary(error: unknown): error is HttpErrorResponse {
+  return error instanceof HttpErrorResponse && (error.status === 429 || error.status >= 500);
+}
+
+function asNetworkFailure({ url }: HttpErrorResponse): HttpErrorResponse {
+  return new HttpErrorResponse({ status: 0, url: url ?? undefined, error: new ProgressEvent('error') });
 }
 
 // The session routes work without a usable session, so the coordinator handles their failures itself.
