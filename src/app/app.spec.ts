@@ -88,7 +88,11 @@ describe('application shell browser login session', () => {
   // Belongs to one tab and survives its page loads.
   let tabStorage: Storage;
   let userInput: WeakSet<Event>;
+  // A real one closes when nothing observes it anymore.
   let sockets: Subject<unknown>[];
+  // Reports the latest socket as open, as the browser does once the backend accepted the connection.
+  let socketOpened: () => void;
+  let accessToken: string;
 
   function setUp() {
     socketUrls = [];
@@ -120,7 +124,7 @@ describe('application shell browser login session', () => {
             checkAuth,
             authenticated,
             getPayloadFromIdToken: () => of({}),
-            getAccessToken: () => of(credentialsOf ? 'fake-access-token' : ''),
+            getAccessToken: () => of(credentialsOf ? accessToken : ''),
             getPayloadFromAccessToken: () => of(credentialsOf ? { origin_jti: credentialsOf, exp: tokenExpiresAt / 1_000 } : {}),
             getIdToken: () => of('fake-id-token'),
             logoffLocal,
@@ -131,8 +135,9 @@ describe('application shell browser login session', () => {
         { provide: TAB_STORAGE, useValue: tabStorage },
         {
           provide: WEB_SOCKET_FACTORY,
-          useValue: (url: string) => {
+          useValue: (url: string, onOpen: () => void) => {
             socketUrls.push(url);
+            socketOpened = onOpen;
             const socket = new Subject();
             sockets.push(socket);
             return socket;
@@ -249,6 +254,7 @@ describe('application shell browser login session', () => {
     tabStorage = newTabStorage();
     credentialsOf = 'lineage-1';
     tokenExpiresAt = Infinity;
+    accessToken = 'fake-access-token';
     userInput = new WeakSet();
   });
 
@@ -401,6 +407,110 @@ describe('application shell browser login session', () => {
     await settle();
 
     expect(shell.querySelector('app-login')).not.toBeNull();
+  });
+
+  describe('notification connection', () => {
+    const notification = { id: 'n-1', status: 'APPROVED', createdAt: '2026-01-05T09:05:00Z' };
+    const notificationCount = () => TestBed.inject(NotificationService).notificationCount();
+    const drops: { name: string; drop: (socket: Subject<unknown>) => void }[] = [
+      { name: 'is closed', drop: (socket) => socket.complete() },
+      { name: 'fails', drop: (socket) => socket.error(new Event('error')) },
+    ];
+
+    for (const { name, drop } of drops) {
+      it(`reconnects with the current access token when it ${name}, and loads what it missed`, async () => {
+        await startActiveSession();
+        socketOpened();
+        accessToken = 'renewed-access-token';
+
+        drop(sockets[0]);
+        await passTime(1_000);
+
+        expect(socketUrls.slice(1)).toEqual(['wss://ws.test?token=renewed-access-token']);
+        http.expectNone(`${API}/notifications?limit=5`);
+
+        socketOpened();
+        http.expectOne(`${API}/notifications?limit=5`).flush({ count: 1, unreadCount: 1, items: [notification] });
+        expect(notificationCount()).toBe(1);
+
+        sockets[1].next({ type: 'REQUEST_STATUS_CHANGED', notification: { ...notification, id: 'n-2' } });
+        expect(notificationCount()).toBe(2);
+      });
+    }
+
+    it('waits twice as long after every failed attempt, up to a minute, until one succeeds', async () => {
+      await startActiveSession();
+
+      for (const seconds of [1, 2, 4, 8, 16, 32, 60, 60]) {
+        const attempts = sockets.length;
+        sockets[attempts - 1].error(new Event('error'));
+        await passTime(seconds * 1_000 - 1);
+        expect(sockets.length).withContext(`before ${seconds} s`).toBe(attempts);
+        await passTime(1);
+        expect(sockets.length).withContext(`after ${seconds} s`).toBe(attempts + 1);
+      }
+
+      socketOpened();
+      answerNotifications();
+      const attempts = sockets.length;
+      sockets[attempts - 1].complete();
+      await passTime(1_000);
+      expect(sockets.length).toBe(attempts + 1);
+    });
+
+    it('reconnects from a locked tab only once the backend confirms the session', async () => {
+      await startActiveSession();
+      await passTime(15 * MINUTE);
+      expect(lock()).not.toBeNull();
+
+      sockets[0].complete();
+      await passTime(MINUTE / 12);
+      expect(sockets.length).toBe(1);
+
+      http.expectOne(`${API}/session`).flush(extended);
+      await settle();
+      expect(sockets.length).toBe(2);
+    });
+
+    it('renews an expired access token before it reconnects', async () => {
+      await startActiveSession();
+      tokenExpiresAt = Date.now();
+
+      sockets[0].complete();
+      await passTime(1_000);
+      expect(forceRefreshSession).toHaveBeenCalledTimes(1);
+      expect(sockets.length).toBe(1);
+
+      accessToken = 'renewed-access-token';
+      tokenExpiresAt = Infinity;
+      renewal.next({});
+      await settle();
+      expect(socketUrls.slice(1)).toEqual(['wss://ws.test?token=renewed-access-token']);
+    });
+
+    it('does not reconnect after the session ended', async () => {
+      await startActiveSession();
+      sockets[0].complete();
+
+      clickLogout();
+      confirmLogout();
+      await passTime(2 * MINUTE);
+
+      expect(sockets.length).toBe(1);
+    });
+
+    it('does not extend the session by reconnecting', async () => {
+      await startActiveSession();
+      const before = sharedSession();
+
+      sockets[0].complete();
+      await passTime(1_000);
+      socketOpened();
+      answerNotifications();
+
+      http.expectNone(activityUrl);
+      expect(sharedSession()).toEqual(before);
+    });
   });
 
   describe('qualifying activity', () => {
@@ -778,13 +888,11 @@ describe('application shell browser login session', () => {
 
     it('performs the timeout logout once the backend confirms expiry, even with unsaved form changes', async () => {
       const status = await lockAtDeadline();
-      let socketClosed = false;
-      sockets[0].subscribe({ complete: () => (socketClosed = true) });
 
       reject(status, 'SESSION_EXPIRED');
       await settle();
 
-      expect(socketClosed).toBeTrue();
+      expect(sockets[0].observed).toBeFalse();
       expect(logoffLocal).toHaveBeenCalled();
       expect(reasonInput()).toBeNull();
       expect(text()).not.toContain('alice');
@@ -1257,8 +1365,6 @@ describe('application shell browser login session', () => {
   describe('explicit logout', () => {
     it('ends the session in every tab and drops the credentials before the server answers', async () => {
       await startActiveSession();
-      let socketClosed = false;
-      sockets[0].subscribe({ complete: () => (socketClosed = true) });
       TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
       const inFlight = http.expectOne(`${API}/request`);
 
@@ -1267,7 +1373,7 @@ describe('application shell browser login session', () => {
 
       expect(sharedSession()).toEqual({ sessionId: 'lineage-1', ended: 'logout' });
       expect(credentialsOf).toBeNull();
-      expect(socketClosed).toBeTrue();
+      expect(sockets[0].observed).toBeFalse();
       expect(inFlight.cancelled).toBeTrue();
       expect(text()).not.toContain('My requests');
       expect(text()).not.toContain('alice');
@@ -1624,15 +1730,13 @@ describe('application shell browser login session', () => {
 
       it('drops its protected state and starts over as the newer login', async () => {
         await startActiveSession();
-        let socketClosed = false;
-        sockets[0].subscribe({ complete: () => (socketClosed = true) });
         TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
         const inFlight = http.expectOne(`${API}/request`);
 
         await otherTabStores(newerDeadline());
 
         expectSwitched();
-        expect(socketClosed).toBeTrue();
+        expect(sockets[0].observed).toBeFalse();
         expect(inFlight.cancelled).toBeTrue();
 
         // The reloaded page establishes the session of the credentials now in storage.

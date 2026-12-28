@@ -75,7 +75,7 @@ export class App implements OnDestroy {
       if (this.sessionCoordinator.sessionId()) {
         untracked(() => {
           this.notificationService.loadNotifications();
-          this.notificationService.connect(() => this.sessionCoordinator.isCurrent());
+          this.notificationService.connect(this.sessionCoordinator);
         });
       }
     });
