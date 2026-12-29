@@ -148,6 +148,9 @@
   @if (form.hasError('notFound')) {
     <div style="color: #ff4d4f">{{ form.errors?.['notFound'] }}</div>
   }
+  @if (form.hasError('invalidKey')) {
+    <nz-alert nzType="error" [nzMessage]="form.errors?.['invalidKey']" nzShowIcon />
+  }
   @if (form.hasError('rulesetRequired')) {
     <nz-alert nzType="error" [nzMessage]="form.errors?.['rulesetRequired']" nzShowIcon />
   }

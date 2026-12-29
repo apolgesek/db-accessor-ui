@@ -12,6 +12,7 @@ import {
 } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { catchError, distinctUntilChanged, finalize, map, merge, of, switchMap } from 'rxjs';
+import { invalidKeyMessage } from '../../../core/invalid-key';
 import { accountRegionOptions, accountRegions } from '../../../core/account-regions';
 import { NzAlertModule } from 'ng-zorro-antd/alert';
 import { NzBreadCrumbModule } from 'ng-zorro-antd/breadcrumb';
@@ -606,10 +607,18 @@ export class NewRuleset implements OnInit {
           } else {
             this.saveError =
               err.status === 409
-                ? 'Someone else changed this ruleset. Reload the page and try again.'
-                : 'The ruleset could not be saved.';
+                ? this.conflictMessage(payload)
+                : (invalidKeyMessage(err) ?? 'The ruleset could not be saved.');
           }
         },
       });
+  }
+
+  // A new scope also conflicts when the entered number is another spelling of a key that has a ruleset already: the
+  // backend reduces both to the same key, while the form only finds a scope by the same text.
+  private conflictMessage(payload: CreateRulesetRequestPayload): string {
+    return payload.version
+      ? 'Someone else changed this ruleset. Reload the page and try again.'
+      : 'These keys already have a ruleset. Update that one instead.';
   }
 }
