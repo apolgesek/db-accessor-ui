@@ -13,6 +13,7 @@ import {
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { accountRegionOptions, accountRegions } from '../../../core/account-regions';
 import { distinctUntilChanged, finalize, Subscription } from 'rxjs';
+import { NzAlertModule } from 'ng-zorro-antd/alert';
 import { NzBreadCrumbModule } from 'ng-zorro-antd/breadcrumb';
 import { NzButtonModule } from 'ng-zorro-antd/button';
 import { NzFormModule } from 'ng-zorro-antd/form';
@@ -42,6 +43,7 @@ type ManageTablesFormType = {
     FormsModule,
     ReactiveFormsModule,
     RouterLink,
+    NzAlertModule,
     NzBreadCrumbModule,
     NzButtonModule,
     NzFormModule,
@@ -72,6 +74,7 @@ export class ManageTables implements OnInit {
   filteredTables: ConfiguredDynamoDbTable[] = [];
   expandSet = new Set<string>();
   tableSelectDisabled = true;
+  addedTable: string | null = null;
   private readonly piiDetectionUpdating = new Set<string>();
 
   ngOnInit(): void {
@@ -126,6 +129,7 @@ export class ManageTables implements OnInit {
       .subscribe({
         next: () => {
           this.messageService.success('Table added');
+          this.addedTable = value.table;
           this.form.controls.table.setValue(null);
           this.reloadConfiguredTables();
         },
@@ -145,6 +149,7 @@ export class ManageTables implements OnInit {
       .subscribe({
         next: () => {
           this.messageService.success('Table removed');
+          if (this.addedTable === row.name) this.addedTable = null;
           this.expandSet.delete(this.rowKey(row));
           this.reloadConfiguredTables();
         },

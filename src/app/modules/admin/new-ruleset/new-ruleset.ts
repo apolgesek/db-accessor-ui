@@ -16,8 +16,10 @@ import { accountRegionOptions, accountRegions } from '../../../core/account-regi
 import { NzAlertModule } from 'ng-zorro-antd/alert';
 import { NzBreadCrumbModule } from 'ng-zorro-antd/breadcrumb';
 import { NzButtonModule } from 'ng-zorro-antd/button';
+import { NzCheckboxModule } from 'ng-zorro-antd/checkbox';
 import { NzFormModule } from 'ng-zorro-antd/form';
 import { NzInputModule } from 'ng-zorro-antd/input';
+import { NzModalModule, NzModalService } from 'ng-zorro-antd/modal';
 import { NzSelectModule } from 'ng-zorro-antd/select';
 import { NzTypographyModule } from 'ng-zorro-antd/typography';
 import {
@@ -26,6 +28,7 @@ import {
   AwsAccountsResponse,
   CreateRulesetRequestPayload,
   DynamoDbTable,
+  isWholeTableScope,
   RulesetOperator,
 } from '../../../core/models';
 import { SpinnerService } from '../../../core/services/spinner.service';
@@ -40,14 +43,20 @@ type RulesetRuleFormType = {
 
 type RulesetFormType = {
   table: FormControl<string | null>;
+  wholeTable: FormControl<boolean | null>;
   targetPk: FormControl<string | null>;
   pkOperator: FormControl<RulesetOperator | null>;
   targetSk: FormControl<string | null>;
   skOperator: FormControl<RulesetOperator | null>;
   accountId: FormControl<string | null>;
   region: FormControl<string | null>;
-  ruleset: FormArray<FormGroup<RulesetRuleFormType>>;
+  noSensitiveFields: FormControl<boolean | null>;
+  ruleset: FormArray<FormGroup<RulesetRuleFormType>>; // empty while `noSensitiveFields` is checked
   version: FormControl<number | null>;
+};
+
+type ScopeKeys = Pick<ActiveRulesetScope, 'targetPk' | 'targetSk' | 'skOperator'> & {
+  pkOperator: RulesetOperator;
 };
 
 type DecodedRulesetId = {
@@ -64,6 +73,8 @@ type DecodedRulesetId = {
     NzFormModule,
     NzInputModule,
     NzButtonModule,
+    NzCheckboxModule,
+    NzModalModule,
     NzTypographyModule,
     NzSelectModule,
     KeyValuePipe,
@@ -83,6 +94,7 @@ export class NewRuleset implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
+  private readonly modalService = inject(NzModalService);
   form!: FormGroup<RulesetFormType>;
   accountOptions: { value: string; label: string }[] = [];
   regionOptions: ReturnType<typeof accountRegionOptions> = {};
@@ -95,6 +107,9 @@ export class NewRuleset implements OnInit {
   activeRuleset: ActiveRulesetResponse | null = null;
   matchingScope: ActiveRulesetScope | null = null;
   isEditMode = false;
+  saveFailed = false;
+  // The paths to bring back when `noSensitiveFields` is unchecked.
+  private replacedPaths: string[] = [];
 
   get rulesetControls() {
     return this.form.controls.ruleset.controls;
@@ -107,6 +122,7 @@ export class NewRuleset implements OnInit {
   addSuggestedPaths(paths: string[]): void {
     const ruleset = this.form.controls.ruleset;
     if (ruleset.disabled) return;
+    this.form.controls.noSensitiveFields.setValue(false);
     const existing = new Set(this.rulePaths.map((path) => path.trim()));
     const additions = [...new Set(paths)].filter((path) => !existing.has(path));
     if (!additions.length) return;
@@ -114,11 +130,7 @@ export class NewRuleset implements OnInit {
     if (ruleset.length === 1 && ruleset.at(0).pristine && !this.rulePaths[0].trim()) {
       ruleset.removeAt(0);
     }
-    for (const path of additions) {
-      const rule = this.createRuleForm();
-      rule.controls.path.setValue(path);
-      ruleset.push(rule);
-    }
+    this.pushRules(additions);
     ruleset.markAsDirty();
   }
 
@@ -135,6 +147,7 @@ export class NewRuleset implements OnInit {
 
     this.form = this.fb.group<RulesetFormType>({
       table: this.fb.control({ value: '', disabled: true }, { validators: [Validators.required] }),
+      wholeTable: this.fb.control(false),
       targetPk: this.fb.control('', { validators: [Validators.required] }),
       pkOperator: this.fb.control<RulesetOperator | null>(null, {
         validators: [Validators.required],
@@ -145,12 +158,13 @@ export class NewRuleset implements OnInit {
         validators: [Validators.required, Validators.pattern(/^\d{12}$/)],
       }),
       region: this.fb.control('', { validators: [Validators.required] }),
-      ruleset: this.fb.array([this.createRuleForm()], { validators: [Validators.required] }),
+      noSensitiveFields: this.fb.control(false),
+      ruleset: this.fb.array([this.createRuleForm()]),
       version: this.fb.control(null),
     });
 
     if (this.isEditMode) {
-      this.form.controls.ruleset.disable({ emitEvent: false });
+      this.lockRules(true);
     }
 
     const accountsData = (this.route.snapshot.data['accounts'] as AwsAccountsResponse).accounts;
@@ -184,6 +198,7 @@ export class NewRuleset implements OnInit {
           this.form.controls.pkOperator.setValue(null);
           this.form.controls.targetSk.setValue(null);
           this.form.controls.skOperator.setValue(null);
+          this.form.controls.wholeTable.setValue(false);
 
           if (
             account &&
@@ -226,9 +241,8 @@ export class NewRuleset implements OnInit {
 
         this.activeRuleset = null;
         this.matchingScope = null;
-        const info = this.tables.find((t) => t.name === v);
-        if (info?.sk) {
-          this.form.controls.targetSk.enable();
+        if (this.tableHasSortKey(v)) {
+          if (!this.form.controls.wholeTable.value) this.form.controls.targetSk.enable();
         } else {
           this.form.controls.targetSk.setValue(null);
           this.form.controls.targetSk.disable();
@@ -254,6 +268,35 @@ export class NewRuleset implements OnInit {
       .subscribe((ruleset) => {
         this.activeRuleset = ruleset;
         this.tryPrepopulateFromScope();
+      });
+
+    this.form.controls.wholeTable.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((wholeTable) => {
+        const { table, targetPk, pkOperator, targetSk, skOperator } = this.form.controls;
+        if (wholeTable) {
+          for (const control of [targetPk, pkOperator, targetSk, skOperator]) {
+            control.disable({ emitEvent: false });
+          }
+        } else {
+          targetPk.enable({ emitEvent: false });
+          pkOperator.enable({ emitEvent: false });
+          // Its own subscription enables the operator again when there is a sort key.
+          if (this.tableHasSortKey(table.value)) targetSk.enable();
+        }
+        this.tryPrepopulateFromScope();
+      });
+
+    this.form.controls.noSensitiveFields.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((noSensitiveFields) => {
+        const { ruleset } = this.form.controls;
+        if (noSensitiveFields) {
+          this.replacedPaths = this.rulePaths;
+          ruleset.clear();
+        } else if (!ruleset.length) {
+          this.pushRules(this.replacedPaths.length ? this.replacedPaths : ['']);
+        }
       });
 
     this.form.controls.targetPk.valueChanges
@@ -370,78 +413,92 @@ export class NewRuleset implements OnInit {
         this.activeRuleset = ruleset;
         this.populateEditForm(scope);
         this.disableEditScopeControls();
-        this.form.controls.ruleset.enable({ emitEvent: false });
+        this.lockRules(false);
       });
   }
 
   loadMatchingScope(): void {
     if (!this.matchingScope) return;
 
-    const isPristine =
-      this.form.controls.ruleset.length === 1 &&
-      !this.form.controls.ruleset.at(0).controls.path.value?.trim();
-
-    if (isPristine) {
-      this.form.controls.ruleset.removeAt(0);
-    }
-
-    this.matchingScope.ruleset.forEach((rule) => {
-      const group = this.createRuleForm();
-      group.controls.path.setValue(rule.path);
-      this.form.controls.ruleset.push(group);
-    });
+    const typedPaths = this.rulePaths.filter((path) => path.trim());
+    this.form.controls.version.setValue(this.matchingScope.version ?? null);
+    this.showPaths([...typedPaths, ...this.matchingScope.ruleset.map((rule) => rule.path)]);
+    this.lockRules(false);
     this.matchingScope = null;
   }
 
+  // Looks for an active scope with the entered keys. While there is one, the rules are locked: saving must replace
+  // that scope knowingly, so the user has to load it first.
   private tryPrepopulateFromScope(): void {
     if (this.isEditMode) {
       return;
     }
 
-    if (!this.activeRuleset) {
-      this.matchingScope = null;
-      this.form.controls.ruleset.enable({ emitEvent: false });
-      return;
+    this.form.controls.version.setValue(null);
+    this.matchingScope = null;
+
+    const keys = this.scopeKeys();
+    if (this.activeRuleset && keys) {
+      this.matchingScope =
+        Object.values(this.activeRuleset.activeRulesets).find(
+          (scope) =>
+            scope.targetPk === keys.targetPk &&
+            scope.pkOperator === keys.pkOperator &&
+            (keys.targetSk
+              ? scope.targetSk === keys.targetSk && scope.skOperator === keys.skOperator
+              : !scope.targetSk),
+        ) ?? null;
     }
 
-    const { targetPk, pkOperator, targetSk, skOperator } = this.form.getRawValue();
-    if (!targetPk?.trim() || !pkOperator) {
-      this.matchingScope = null;
-      return;
-    }
+    this.lockRules(this.matchingScope !== null);
+  }
 
-    const sk = targetSk?.trim() || null;
-    if (sk && !skOperator) {
-      this.matchingScope = null;
-      return;
-    }
+  // The keys as the backend stores them, or null while they are incomplete.
+  private scopeKeys(): ScopeKeys | null {
+    const value = this.form.getRawValue();
+    if (value.wholeTable) return { targetPk: '', pkOperator: 'BEGINS_WITH' };
 
-    this.matchingScope =
-      Object.values(this.activeRuleset.activeRulesets).find((scope) => {
-        const pkMatch = scope.targetPk === targetPk.trim() && scope.pkOperator === pkOperator;
-        if (!pkMatch) return false;
-        return sk ? scope.targetSk === sk && scope.skOperator === skOperator : !scope.targetSk;
-      }) ?? null;
+    const targetPk = value.targetPk?.trim();
+    const targetSk = value.targetSk?.trim();
+    const { skOperator } = value;
+    // Scopes saved without a partition key operator match the exact key.
+    const pkOperator = value.pkOperator ?? (this.isEditMode ? 'EQUALS' : null);
+    if (!targetPk || !pkOperator || (targetSk && !skOperator)) return null;
 
-    if (
-      !this.matchingScope &&
-      this.form.controls.accountId.valid &&
-      this.form.controls.region.valid &&
-      this.form.controls.table.valid &&
-      this.form.controls.targetPk.valid &&
-      this.form.controls.pkOperator.valid &&
-      this.form.controls.targetSk.valid &&
-      this.form.controls.skOperator.valid
-    ) {
-      this.form.controls.ruleset.enable();
-    } else if (this.matchingScope) {
-      this.form.controls.ruleset.disable();
+    return { targetPk, pkOperator, ...(targetSk && skOperator ? { targetSk, skOperator } : {}) };
+  }
+
+  private tableHasSortKey(name: string | null): boolean {
+    return Boolean(this.tables.find((table) => table.name === name)?.sk);
+  }
+
+  private lockRules(locked: boolean): void {
+    for (const control of [this.form.controls.ruleset, this.form.controls.noSensitiveFields]) {
+      if (locked) control.disable({ emitEvent: false });
+      else control.enable({ emitEvent: false });
     }
+  }
+
+  private pushRules(paths: string[]): void {
+    for (const path of paths) {
+      const rule = this.createRuleForm();
+      rule.controls.path.setValue(path);
+      this.form.controls.ruleset.push(rule);
+    }
+  }
+
+  // Shows a saved scope, in which no paths means no sensitive fields.
+  private showPaths(paths: string[]): void {
+    this.replacedPaths = [];
+    this.form.controls.noSensitiveFields.setValue(!paths.length, { emitEvent: false });
+    this.form.controls.ruleset.clear();
+    this.pushRules(paths);
   }
 
   private populateEditForm(scope: ActiveRulesetScope): void {
     this.form.patchValue(
       {
+        wholeTable: isWholeTableScope(scope),
         targetPk: scope.targetPk,
         pkOperator: scope.pkOperator ?? null,
         targetSk: scope.targetSk ?? null,
@@ -450,23 +507,14 @@ export class NewRuleset implements OnInit {
       },
       { emitEvent: false },
     );
-
-    this.form.controls.ruleset.clear();
-    if (scope.ruleset.length) {
-      scope.ruleset.forEach((rule) => {
-        const group = this.createRuleForm();
-        group.controls.path.setValue(rule.path, { emitEvent: false });
-        this.form.controls.ruleset.push(group);
-      });
-    } else {
-      this.form.controls.ruleset.push(this.createRuleForm());
-    }
+    this.showPaths(scope.ruleset.map((rule) => rule.path));
   }
 
   private disableEditScopeControls(): void {
     this.form.controls.accountId.disable({ emitEvent: false });
     this.form.controls.region.disable({ emitEvent: false });
     this.form.controls.table.disable({ emitEvent: false });
+    this.form.controls.wholeTable.disable({ emitEvent: false });
     this.form.controls.targetPk.disable({ emitEvent: false });
     this.form.controls.pkOperator.disable({ emitEvent: false });
     this.form.controls.targetSk.disable({ emitEvent: false });
@@ -511,7 +559,8 @@ export class NewRuleset implements OnInit {
     if (this.form.controls.ruleset.disabled) return;
 
     const value = this.form.getRawValue();
-    const targetSk = value.targetSk?.trim() ?? '';
+    const scopeKeys = this.scopeKeys();
+    if (!scopeKeys) return;
 
     const payload: CreateRulesetRequestPayload = {
       accountId: value.accountId ?? '',
@@ -520,21 +569,38 @@ export class NewRuleset implements OnInit {
       ruleset: value.ruleset.map((rule) => ({
         path: rule.path?.trim() ?? '',
       })),
-      targetPk: value.targetPk?.trim() ?? '',
-      pkOperator: value.pkOperator ?? 'EQUALS',
+      ...scopeKeys,
     };
 
     if (value.version) {
       payload.version = value.version;
     }
 
-    if (targetSk) {
-      payload.targetSk = targetSk;
-      if (value.skOperator) {
-        payload.skOperator = value.skOperator;
-      }
+    if (payload.ruleset.length) {
+      this.save(payload);
+      return;
     }
 
+    this.modalService.confirm({
+      nzTitle: 'Save without redaction?',
+      nzContent: `This states that ${this.describeScope(scopeKeys)} in ${payload.table} have no sensitive fields. Requesters with access see them in full, unless another ruleset redacts them.`,
+      nzOkText: 'Save without redaction',
+      nzOkDanger: true,
+      nzOnOk: () => this.save(payload),
+    });
+  }
+
+  private describeScope({ targetPk, pkOperator, targetSk, skOperator }: ScopeKeys): string {
+    if (!targetPk) return 'all records';
+
+    const describe = (key: string, operator?: RulesetOperator) =>
+      operator === 'BEGINS_WITH' ? `beginning with "${key}"` : `"${key}"`;
+    const pk = `records with PK ${describe(targetPk, pkOperator)}`;
+    return targetSk ? `${pk} and SK ${describe(targetSk, skOperator)}` : pk;
+  }
+
+  private save(payload: CreateRulesetRequestPayload): void {
+    this.saveFailed = false;
     this.spinnerService.setIsLoading(true);
     this.adminHttp
       .createRulesetRequest(payload)
@@ -550,6 +616,8 @@ export class NewRuleset implements OnInit {
         error: (err) => {
           if (err.status === 404) {
             this.form.setErrors({ notFound: 'Target entity not found' });
+          } else {
+            this.saveFailed = true;
           }
         },
       });

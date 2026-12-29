@@ -14,6 +14,10 @@ export type ActiveRulesetScope = {
   version?: number;
 };
 
+export function isWholeTableScope(scope: Pick<ActiveRulesetScope, 'targetPk'>): boolean {
+  return scope.targetPk === '';
+}
+
 export type ActiveRulesetResponse = {
   accountId: string;
   region: string;
