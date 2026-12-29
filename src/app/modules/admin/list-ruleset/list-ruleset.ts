@@ -13,7 +13,12 @@ import { NzIconModule } from 'ng-zorro-antd/icon';
 import { NzSelectModule } from 'ng-zorro-antd/select';
 import { NzTableModule } from 'ng-zorro-antd/table';
 import { NzTypographyModule } from 'ng-zorro-antd/typography';
-import { ActiveRulesetScope, AwsAccountsResponse, DynamoDbTable } from '../../../core/models';
+import {
+  ActiveRulesetScope,
+  AwsAccountsResponse,
+  DynamoDbTable,
+  isWholeTableScope,
+} from '../../../core/models';
 import { SpinnerService } from '../../../core/services/spinner.service';
 import { AccountsHttp } from '../../my-requests/services/accounts-http';
 import { AdminHttp } from '../services/admin-http';
@@ -55,6 +60,8 @@ export class ListRuleset implements OnInit {
   private readonly messageService = inject(NzMessageService);
   private tablesRequest?: Subscription;
   private scopesRequest?: Subscription;
+
+  protected readonly isWholeTableScope = isWholeTableScope;
 
   accountOptions: { value: string; label: string }[] = [];
   regionOptions: ReturnType<typeof accountRegionOptions> = {};

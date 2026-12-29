@@ -78,6 +78,22 @@
   </button>
 </form>
 
+@if (addedTable) {
+  <ng-template #rulesetNeeded>
+    Records of {{ addedTable.table }} ({{ addedTable.accountId }}, {{ addedTable.region }}) are blocked
+    until a ruleset covers them.
+    <a routerLink="/admin/configuration/add-ruleset">Add a ruleset</a>
+  </ng-template>
+  <nz-alert
+    style="margin-bottom: 1.5rem"
+    nzType="warning"
+    [nzMessage]="rulesetNeeded"
+    nzShowIcon
+    nzCloseable
+    (nzOnClose)="addedTable = null"
+  />
+}
+
 <nz-table #tableList [nzData]="filteredTables" nzTableLayout="fixed" style="width: 100%">
   <thead>
     <tr>

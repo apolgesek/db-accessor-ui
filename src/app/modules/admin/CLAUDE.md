@@ -10,3 +10,8 @@ These notes apply to `src/app/modules/admin/`. Paths below are relative to the r
 - Suggestion review is opt-in: merge selected paths without duplicates or overwriting edits; never infer key scope or save automatically. Cancel stale reads and reset selection when the table context changes.
 - Saved suggestions can remain available when scanning is disabled or the latest scan fails. Display their generation time separately from the latest scan status.
 - Keep pending state per account/region/table. On failure, restore the form-control value without triggering another API call.
+
+## Ruleset scopes
+
+- The backend blocks records that no active scope covers. A scope for the whole table has an empty `targetPk` with `BEGINS_WITH` and no sort key; a scope with an empty `ruleset` states that nothing in it is sensitive. Both are explicit choices in `new-ruleset`; the second needs a confirmation before saving.
+- `new-ruleset` locks the rules while an active scope has the entered keys. Loading that scope also takes its `version`, which the backend requires for an update.
