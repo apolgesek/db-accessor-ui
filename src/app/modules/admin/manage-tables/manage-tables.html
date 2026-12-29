@@ -80,7 +80,8 @@
 
 @if (addedTable) {
   <ng-template #rulesetNeeded>
-    Records of {{ addedTable }} are blocked until a ruleset covers them.
+    Records of {{ addedTable.table }} ({{ addedTable.accountId }}, {{ addedTable.region }}) are blocked
+    until a ruleset covers them.
     <a routerLink="/admin/configuration/add-ruleset">Add a ruleset</a>
   </ng-template>
   <nz-alert

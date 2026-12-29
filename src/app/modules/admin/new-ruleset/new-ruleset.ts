@@ -107,7 +107,7 @@ export class NewRuleset implements OnInit {
   activeRuleset: ActiveRulesetResponse | null = null;
   matchingScope: ActiveRulesetScope | null = null;
   isEditMode = false;
-  saveFailed = false;
+  saveError: string | null = null;
   // The paths to bring back when `noSensitiveFields` is unchecked.
   private replacedPaths: string[] = [];
 
@@ -267,7 +267,7 @@ export class NewRuleset implements OnInit {
       )
       .subscribe((ruleset) => {
         this.activeRuleset = ruleset;
-        this.tryPrepopulateFromScope();
+        this.updateMatchingScope();
       });
 
     this.form.controls.wholeTable.valueChanges
@@ -284,7 +284,7 @@ export class NewRuleset implements OnInit {
           // Its own subscription enables the operator again when there is a sort key.
           if (this.tableHasSortKey(table.value)) targetSk.enable();
         }
-        this.tryPrepopulateFromScope();
+        this.updateMatchingScope();
       });
 
     this.form.controls.noSensitiveFields.valueChanges
@@ -301,15 +301,15 @@ export class NewRuleset implements OnInit {
 
     this.form.controls.targetPk.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.tryPrepopulateFromScope());
+      .subscribe(() => this.updateMatchingScope());
 
     this.form.controls.pkOperator.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.tryPrepopulateFromScope());
+      .subscribe(() => this.updateMatchingScope());
 
     this.form.controls.skOperator.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.tryPrepopulateFromScope());
+      .subscribe(() => this.updateMatchingScope());
 
     this.form.controls.targetSk.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -323,7 +323,7 @@ export class NewRuleset implements OnInit {
           this.form.controls.skOperator.disable();
         }
         this.form.controls.skOperator.updateValueAndValidity({ emitEvent: false });
-        this.tryPrepopulateFromScope();
+        this.updateMatchingScope();
       });
 
     if (this.isEditMode) {
@@ -429,7 +429,7 @@ export class NewRuleset implements OnInit {
 
   // Looks for an active scope with the entered keys. While there is one, the rules are locked: saving must replace
   // that scope knowingly, so the user has to load it first.
-  private tryPrepopulateFromScope(): void {
+  private updateMatchingScope(): void {
     if (this.isEditMode) {
       return;
     }
@@ -590,9 +590,10 @@ export class NewRuleset implements OnInit {
     });
   }
 
-  private describeScope({ targetPk, pkOperator, targetSk, skOperator }: ScopeKeys): string {
-    if (!targetPk) return 'all records';
+  private describeScope(scope: ScopeKeys): string {
+    if (isWholeTableScope(scope)) return 'all records';
 
+    const { targetPk, pkOperator, targetSk, skOperator } = scope;
     const describe = (key: string, operator?: RulesetOperator) =>
       operator === 'BEGINS_WITH' ? `beginning with "${key}"` : `"${key}"`;
     const pk = `records with PK ${describe(targetPk, pkOperator)}`;
@@ -600,7 +601,7 @@ export class NewRuleset implements OnInit {
   }
 
   private save(payload: CreateRulesetRequestPayload): void {
-    this.saveFailed = false;
+    this.saveError = null;
     this.spinnerService.setIsLoading(true);
     this.adminHttp
       .createRulesetRequest(payload)
@@ -617,7 +618,10 @@ export class NewRuleset implements OnInit {
           if (err.status === 404) {
             this.form.setErrors({ notFound: 'Target entity not found' });
           } else {
-            this.saveFailed = true;
+            this.saveError =
+              err.status === 409
+                ? 'Someone else changed this ruleset. Reload the page and try again.'
+                : 'The ruleset could not be saved.';
           }
         },
       });

@@ -3,6 +3,7 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { NzAlertModule } from 'ng-zorro-antd/alert';
 import { NzBreadCrumbModule } from 'ng-zorro-antd/breadcrumb';
 import { RULESET_REQUIRED_MESSAGE } from '../../../core/ruleset-required';
+import { ItemResponse } from '../services/record-http';
 import { Record } from './record';
 
 // Shows the record, or why it is refused: the route resolves `record` to null when no ruleset covers it.
@@ -24,6 +25,9 @@ import { Record } from './record';
   `,
 })
 export class RecordPage {
-  protected readonly isCovered = inject(ActivatedRoute).snapshot.data['record'] !== null;
+  private readonly record = inject(ActivatedRoute).snapshot.data[
+    'record'
+  ] as ItemResponse<unknown> | null;
+  protected readonly isCovered = this.record !== null;
   protected readonly message = RULESET_REQUIRED_MESSAGE;
 }

@@ -24,7 +24,12 @@ import { NzSelectModule } from 'ng-zorro-antd/select';
 import { NzSwitchModule } from 'ng-zorro-antd/switch';
 import { NzTableModule } from 'ng-zorro-antd/table';
 import { NzTypographyModule } from 'ng-zorro-antd/typography';
-import { AwsAccountsResponse, ConfiguredDynamoDbTable, DynamoDbTable } from '../../../core/models';
+import {
+  AwsAccountsResponse,
+  ConfiguredDynamoDbTable,
+  CreateConfiguredDynamoDbTablePayload,
+  DynamoDbTable,
+} from '../../../core/models';
 import { SpinnerService } from '../../../core/services/spinner.service';
 import { AccountsHttp } from '../../my-requests/services/accounts-http';
 import { AdminHttp } from '../services/admin-http';
@@ -74,7 +79,7 @@ export class ManageTables implements OnInit {
   filteredTables: ConfiguredDynamoDbTable[] = [];
   expandSet = new Set<string>();
   tableSelectDisabled = true;
-  addedTable: string | null = null;
+  addedTable: CreateConfiguredDynamoDbTablePayload | null = null;
   private readonly piiDetectionUpdating = new Set<string>();
 
   ngOnInit(): void {
@@ -118,18 +123,19 @@ export class ManageTables implements OnInit {
     }
 
     const value = this.form.getRawValue();
+    const table: CreateConfiguredDynamoDbTablePayload = {
+      accountId: value.accountId ?? '',
+      region: value.region ?? '',
+      table: value.table ?? '',
+    };
     this.spinnerService.setIsLoading(true);
     this.adminHttp
-      .createConfiguredTable({
-        accountId: value.accountId ?? '',
-        region: value.region ?? '',
-        table: value.table ?? '',
-      })
+      .createConfiguredTable(table)
       .pipe(finalize(() => this.spinnerService.setIsLoading(false)))
       .subscribe({
         next: () => {
           this.messageService.success('Table added');
-          this.addedTable = value.table;
+          this.addedTable = table;
           this.form.controls.table.setValue(null);
           this.reloadConfiguredTables();
         },
@@ -149,7 +155,13 @@ export class ManageTables implements OnInit {
       .subscribe({
         next: () => {
           this.messageService.success('Table removed');
-          if (this.addedTable === row.name) this.addedTable = null;
+          if (
+            this.addedTable?.accountId === row.accountId &&
+            this.addedTable.region === row.region &&
+            this.addedTable.table === row.name
+          ) {
+            this.addedTable = null;
+          }
           this.expandSet.delete(this.rowKey(row));
           this.reloadConfiguredTables();
         },

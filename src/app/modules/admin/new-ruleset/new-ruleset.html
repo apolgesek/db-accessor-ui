@@ -214,11 +214,11 @@
     <div style="color: #ff4d4f; margin-top: 0.75rem">{{ form.errors?.['rulesetLoad'] }}</div>
   }
 
-  @if (saveFailed) {
+  @if (saveError) {
     <nz-alert
       style="margin-top: 0.75rem"
       nzType="error"
-      nzMessage="The ruleset could not be saved. Reload the page and try again."
+      [nzMessage]="saveError"
       nzShowIcon
     />
   }
