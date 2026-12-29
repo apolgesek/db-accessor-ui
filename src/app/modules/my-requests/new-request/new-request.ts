@@ -21,6 +21,7 @@ import { accountRegionOptions, accountRegions } from '../../../core/account-regi
 import { KeyValuePipe } from '@angular/common';
 import { NzAlertModule } from 'ng-zorro-antd/alert';
 import { AccountsHttp } from '../services/accounts-http';
+import { isRulesetRequired, RULESET_REQUIRED_MESSAGE } from '../../../core/ruleset-required';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   AwsAccountsResponse,
@@ -169,6 +170,8 @@ export class NewRequest implements OnInit {
   }
 
   submit() {
+    // Drops the refusal of the last attempt, so that the same request can be sent again once a ruleset exists.
+    this.form.updateValueAndValidity({ emitEvent: false });
     if (this.form.invalid) {
       showValidationErrors(this.form);
       return;
@@ -189,6 +192,8 @@ export class NewRequest implements OnInit {
         error: (err) => {
           if (err.status === 404) {
             this.form.setErrors({ notFound: 'Target entity not found' });
+          } else if (isRulesetRequired(err)) {
+            this.form.setErrors({ rulesetRequired: RULESET_REQUIRED_MESSAGE });
           }
         },
       });
