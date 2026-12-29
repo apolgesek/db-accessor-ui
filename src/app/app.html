@@ -69,7 +69,12 @@
             <ul nz-menu class="app__notifications-menu">
               @if (latestNotifications().length) {
                 @for (notification of latestNotifications(); track notification.id) {
-                  <li nz-menu-item class="app__notification-menu-item" routerLink="/notifications">
+                  <li
+                    nz-menu-item
+                    class="app__notification-menu-item"
+                    [class.app__notification-menu-item--unread]="!notification.readAt"
+                    routerLink="/notifications"
+                  >
                     <div class="app__notification-summary">
                       <div class="app__notification-summary-header">
                         <span

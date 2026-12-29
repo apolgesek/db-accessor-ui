@@ -108,6 +108,14 @@ nz-content {
   white-space: normal;
 }
 
+.app__notification-menu-item--unread {
+  background: #e6f4ff;
+
+  &:hover {
+    background: #d6ebff;
+  }
+}
+
 .app__notification-summary {
   display: flex;
   flex-direction: column;
