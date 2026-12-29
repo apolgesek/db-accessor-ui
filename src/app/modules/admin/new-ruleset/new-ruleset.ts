@@ -33,6 +33,7 @@ import {
 } from '../../../core/models';
 import { SpinnerService } from '../../../core/services/spinner.service';
 import { AccountsHttp } from '../../my-requests/services/accounts-http';
+import { describeScope, ScopeKeys } from '../ruleset-scope';
 import { AdminHttp } from '../services/admin-http';
 import { NzIconDirective } from 'ng-zorro-antd/icon';
 import { PiiSuggestions } from './pii-suggestions';
@@ -53,10 +54,6 @@ type RulesetFormType = {
   noSensitiveFields: FormControl<boolean | null>;
   ruleset: FormArray<FormGroup<RulesetRuleFormType>>; // empty while `noSensitiveFields` is checked
   version: FormControl<number | null>;
-};
-
-type ScopeKeys = Pick<ActiveRulesetScope, 'targetPk' | 'targetSk' | 'skOperator'> & {
-  pkOperator: RulesetOperator;
 };
 
 type DecodedRulesetId = {
@@ -453,7 +450,7 @@ export class NewRuleset implements OnInit {
   }
 
   // The keys as the backend stores them, or null while they are incomplete.
-  private scopeKeys(): ScopeKeys | null {
+  private scopeKeys(): (ScopeKeys & { pkOperator: RulesetOperator }) | null {
     const value = this.form.getRawValue();
     if (value.wholeTable) return { targetPk: '', pkOperator: 'BEGINS_WITH' };
 
@@ -582,21 +579,11 @@ export class NewRuleset implements OnInit {
 
     this.modalService.confirm({
       nzTitle: 'Save without redaction?',
-      nzContent: `This states that ${this.describeScope(scopeKeys)} in ${payload.table} have no sensitive fields. Requesters with access see them in full, unless another ruleset redacts them.`,
+      nzContent: `This states that ${describeScope(scopeKeys)} in ${payload.table} have no sensitive fields. Requesters with access see them in full, unless another ruleset redacts them.`,
       nzOkText: 'Save without redaction',
       nzOkDanger: true,
       nzOnOk: () => this.save(payload),
     });
-  }
-
-  private describeScope(scope: ScopeKeys): string {
-    if (isWholeTableScope(scope)) return 'all records';
-
-    const { targetPk, pkOperator, targetSk, skOperator } = scope;
-    const describe = (key: string, operator?: RulesetOperator) =>
-      operator === 'BEGINS_WITH' ? `beginning with "${key}"` : `"${key}"`;
-    const pk = `records with PK ${describe(targetPk, pkOperator)}`;
-    return targetSk ? `${pk} and SK ${describe(targetSk, skOperator)}` : pk;
   }
 
   private save(payload: CreateRulesetRequestPayload): void {

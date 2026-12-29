@@ -14,4 +14,5 @@ These notes apply to `src/app/modules/admin/`. Paths below are relative to the r
 ## Ruleset scopes
 
 - The backend blocks records that no active scope covers. A scope for the whole table has an empty `targetPk` with `BEGINS_WITH` and no sort key; a scope with an empty `ruleset` states that nothing in it is sensitive. Both are explicit choices in `new-ruleset`; the second needs a confirmation before saving.
+- Removing a scope blocks its records, or makes paths visible where another scope still covers them. `removalImpact` in `ruleset-scope.ts` works out which for the confirmation in `list-ruleset`; it depends on all scopes of the table, so the removal sends the loaded `updatedAt` and the backend refuses it with 409 if any of them changed.
 - `new-ruleset` locks the rules while an active scope has the entered keys. Loading that scope also takes its `version`, which the backend requires for an update.

@@ -75,6 +75,22 @@ export class AdminHttp {
     return this.http.get<ActiveRulesetResponse>(`${this.baseUrl}/admin/ruleset`, { params });
   }
 
+  // `updatedAt` is that of the rulesets on which the decision was made. The backend refuses with 409 if any ruleset of
+  // the table changed since then.
+  deleteRuleset(
+    { accountId, region, table }: Pick<ActiveRulesetResponse, 'accountId' | 'region' | 'table'>,
+    scopeKey: string,
+    updatedAt: string,
+  ): Observable<{ deleted: boolean }> {
+    const params = new HttpParams()
+      .set('accountId', accountId)
+      .set('region', region)
+      .set('table', table)
+      .set('scopeKey', scopeKey)
+      .set('updatedAt', updatedAt);
+    return this.http.delete<{ deleted: boolean }>(`${this.baseUrl}/admin/ruleset`, { params });
+  }
+
   createConfiguredTable(
     payload: CreateConfiguredDynamoDbTablePayload,
   ): Observable<ConfiguredDynamoDbTable> {

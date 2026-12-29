@@ -1,19 +1,23 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { DatePipe, KeyValuePipe } from '@angular/common';
-import { Component, DestroyRef, inject, OnInit } from '@angular/core';
+import { Component, DestroyRef, inject, OnInit, TemplateRef, ViewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { accountRegionOptions, accountRegions } from '../../../core/account-regions';
 import { finalize, Subscription } from 'rxjs';
+import { NzAlertModule } from 'ng-zorro-antd/alert';
 import { NzMessageService } from 'ng-zorro-antd/message';
 import { NzBreadCrumbModule } from 'ng-zorro-antd/breadcrumb';
 import { NzButtonModule } from 'ng-zorro-antd/button';
 import { NzDatePickerModule } from 'ng-zorro-antd/date-picker';
 import { NzIconModule } from 'ng-zorro-antd/icon';
+import { NzModalModule, NzModalService } from 'ng-zorro-antd/modal';
 import { NzSelectModule } from 'ng-zorro-antd/select';
 import { NzTableModule } from 'ng-zorro-antd/table';
 import { NzTypographyModule } from 'ng-zorro-antd/typography';
 import {
+  ActiveRulesetResponse,
   ActiveRulesetScope,
   AwsAccountsResponse,
   DynamoDbTable,
@@ -21,6 +25,7 @@ import {
 } from '../../../core/models';
 import { SpinnerService } from '../../../core/services/spinner.service';
 import { AccountsHttp } from '../../my-requests/services/accounts-http';
+import { describeScope, RemovalImpact, removalImpact } from '../ruleset-scope';
 import { AdminHttp } from '../services/admin-http';
 
 type ScopeRow = {
@@ -40,10 +45,12 @@ type ScopeRow = {
     DatePipe,
     KeyValuePipe,
     RouterLink,
+    NzAlertModule,
     NzBreadCrumbModule,
     NzButtonModule,
     NzDatePickerModule,
     NzIconModule,
+    NzModalModule,
     NzSelectModule,
     NzTableModule,
     NzTypographyModule,
@@ -58,6 +65,7 @@ export class ListRuleset implements OnInit {
   private readonly spinnerService = inject(SpinnerService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly messageService = inject(NzMessageService);
+  private readonly modalService = inject(NzModalService);
   private tablesRequest?: Subscription;
   private scopesRequest?: Subscription;
 
@@ -72,9 +80,15 @@ export class ListRuleset implements OnInit {
   selectedRegion: string | null = null;
   selectedTable: string | null = null;
 
+  // Null until the rulesets of the selected table are loaded.
+  private loadedRulesets: ActiveRulesetResponse | null = null;
   private allScopes: ScopeRow[] = [];
   filteredScopes: ScopeRow[] = [];
   expandSet = new Set<string>();
+
+  // Shown by the confirmation of a removal.
+  removal: (RemovalImpact & { scope: string; table: string }) | null = null;
+  @ViewChild('removalContent') private removalContent!: TemplateRef<void>;
 
   ngOnInit(): void {
     const data = this.route.snapshot.data['accounts'] as AwsAccountsResponse;
@@ -110,6 +124,7 @@ export class ListRuleset implements OnInit {
           finalize(() => this.spinnerService.setIsLoading(false)),
         )
         .subscribe((res) => {
+          this.loadedRulesets = res;
           this.allScopes = Object.entries(res.activeRulesets).map(
             ([scopeKey, scope]: [string, ActiveRulesetScope]) => ({
               scopeKey,
@@ -159,6 +174,7 @@ export class ListRuleset implements OnInit {
   }
 
   private clearScopes(): void {
+    this.loadedRulesets = null;
     this.allScopes = [];
     this.filteredScopes = [];
     this.expandSet.clear();
@@ -196,8 +212,42 @@ export class ListRuleset implements OnInit {
   }
 
   onRemove(row: ScopeRow): void {
-    // TODO: call delete API
-    console.log('remove', row);
+    const rulesets = this.loadedRulesets;
+    if (!rulesets) return;
+
+    const others = this.allScopes.filter(({ scopeKey }) => scopeKey !== row.scopeKey);
+    this.removal = { ...removalImpact(row, others), scope: describeScope(row), table: rulesets.table };
+    this.modalService.confirm({
+      nzTitle: 'Remove this ruleset?',
+      nzContent: this.removalContent,
+      nzOkText: 'Remove',
+      nzOkDanger: true,
+      nzOnOk: () => this.remove(row.scopeKey, rulesets),
+    });
+  }
+
+  private remove(scopeKey: string, rulesets: ActiveRulesetResponse): void {
+    this.spinnerService.setIsLoading(true);
+    this.adminHttp
+      .deleteRuleset(rulesets, scopeKey, rulesets.updatedAt ?? '')
+      .pipe(finalize(() => this.spinnerService.setIsLoading(false)))
+      .subscribe({
+        next: () => {
+          this.messageService.success('Ruleset removed');
+          this.onTableChange(this.selectedTable);
+        },
+        error: (error: HttpErrorResponse) => {
+          // The confirmation may no longer be true for the current rulesets, so the user decides again.
+          if (error.status === 404 || error.status === 409) {
+            this.messageService.warning(
+              'Nothing was removed, because the rulesets of this table have changed. Check them and try again.',
+            );
+            this.onTableChange(this.selectedTable);
+          } else {
+            this.messageService.error('Ruleset could not be removed');
+          }
+        },
+      });
   }
 
   private toBase64Url(value: string): string {

@@ -128,3 +128,43 @@
     }
   </tbody>
 </nz-table>
+
+<ng-template #removalContent>
+  @if (removal; as impact) {
+    <p>This removes the ruleset for {{ impact.scope }} in {{ impact.table }}.</p>
+    @switch (impact.staysAccessible) {
+      @case ('none') {
+        <p>
+          No other ruleset covers these records, so they will be blocked, also for requesters who already have
+          access.
+        </p>
+      }
+      @case ('some') {
+        <p>
+          Records that another ruleset also covers stay accessible. The others will be blocked, also for requesters
+          who already have access.
+        </p>
+      }
+      @case ('all') {
+        <p>Another ruleset also covers these records, so they stay accessible.</p>
+      }
+    }
+    @if (impact.visiblePaths.length) {
+      <nz-alert
+        nzType="warning"
+        nzShowIcon
+        nzMessage="These fields can become visible to requesters with access:"
+        [nzDescription]="visiblePaths"
+      />
+      <ng-template #visiblePaths>
+        <div style="max-height: 200px; overflow-y: auto">
+          @for (path of impact.visiblePaths; track path) {
+            <div>{{ path }}</div>
+          }
+        </div>
+      </ng-template>
+    } @else if (impact.staysAccessible !== 'none') {
+      <p>No redacted field becomes visible.</p>
+    }
+  }
+</ng-template>
