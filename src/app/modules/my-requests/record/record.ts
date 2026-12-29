@@ -1,4 +1,14 @@
-import { AfterViewInit, Component, ElementRef, inject, OnInit, ViewChild } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
+import {
+  AfterViewInit,
+  Component,
+  DestroyRef,
+  ElementRef,
+  inject,
+  OnInit,
+  ViewChild,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import JSONEditor, { JSONEditorOptions } from 'jsoneditor';
@@ -15,11 +25,22 @@ import { NzMessageService } from 'ng-zorro-antd/message';
 import { NzSpinModule } from 'ng-zorro-antd/spin';
 import { NzTableModule } from 'ng-zorro-antd/table';
 import { NzTypographyModule } from 'ng-zorro-antd/typography';
-import { finalize, switchMap } from 'rxjs';
+import {
+  catchError,
+  EMPTY,
+  finalize,
+  first,
+  interval,
+  startWith,
+  switchMap,
+  throwError,
+} from 'rxjs';
 import { SpinnerService } from '../../../core';
 import { EntityRequest } from '../../../core/models';
 import { ItemResponse, RecordHttp } from '../services/record-http';
 import { RequestHttp } from '../services/request-http';
+
+const MS_IN_HOUR = 3_600_000;
 
 function base64urlDecode(str: string): string {
   let base64 = str.replace(/-/g, '+').replace(/_/g, '/');
@@ -35,6 +56,18 @@ function base64urlDecode(str: string): string {
   }
 
   return new TextDecoder().decode(bytes);
+}
+
+// Unix ms, or null without an administrator approval.
+function accessExpiresAt(request: EntityRequest): number | null {
+  const adminApproval = request.approvedBy?.find((approval) => approval.role === 'ADMIN');
+  return adminApproval
+    ? new Date(adminApproval.approvedAt).getTime() + request.duration * MS_IN_HOUR
+    : null;
+}
+
+function isGrantNotActive(error: unknown): boolean {
+  return error instanceof HttpErrorResponse && error.error?.code === 'GRANT_NOT_ACTIVE';
 }
 
 @Component({
@@ -67,10 +100,12 @@ export class Record implements OnInit, AfterViewInit {
   private readonly requestHttp = inject(RequestHttp);
   private readonly recordHttp = inject(RecordHttp);
   private readonly route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
   record: ItemResponse<unknown> = this.route.snapshot.data['record'] as ItemResponse<unknown>;
   selectedRedactedElements: string[] = [];
   test: string | null = null;
   selectAll = false;
+  isExpired = false;
   redactedValues = new Set<string>();
 
   @ViewChild('viewer') private readonly jsonViewer!: ElementRef;
@@ -109,6 +144,21 @@ export class Record implements OnInit, AfterViewInit {
 
   ngOnInit(): void {
     this.setPaths(this.record);
+    this.followExpiry();
+  }
+
+  // Reads the clock every second, since one long timer would be late after the computer sleeps.
+  private followExpiry() {
+    const expiresAt = accessExpiresAt(this.request);
+    if (expiresAt === null) return;
+
+    interval(1_000)
+      .pipe(
+        startWith(0),
+        first(() => Date.now() >= expiresAt),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(() => (this.isExpired = true));
   }
 
   private setPaths(record: ItemResponse<unknown>) {
@@ -189,6 +239,13 @@ export class Record implements OnInit, AfterViewInit {
         this.selectedRedactedElements,
       )
       .pipe(
+        // The backend decides: the browser clock can be wrong.
+        catchError((error: unknown) => {
+          if (!isGrantNotActive(error)) return throwError(() => error);
+
+          this.isExpired = true;
+          return EMPTY;
+        }),
         switchMap(() => {
           this.messageService.success('Unredaction successful');
           return this.recordHttp.getRecord(this.route.snapshot.paramMap.get('id') ?? '');

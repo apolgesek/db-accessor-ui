@@ -42,11 +42,19 @@
   >
 </nz-list>
 
+@if (isExpired) {
+  <nz-alert
+    style="margin-top: 1rem"
+    nzType="warning"
+    nzMessage="This access has expired. Create a new request."
+    nzShowIcon
+  />
+}
 <button
   nz-button
   nzType="primary"
   style="margin-top: 1rem"
-  [disabled]="!selectedRedactedElements.length"
+  [disabled]="isExpired || !selectedRedactedElements.length"
   (click)="unredact()"
 >
   Send unredact request
