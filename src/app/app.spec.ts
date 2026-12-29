@@ -918,28 +918,23 @@ describe('application shell browser login session', () => {
       { name: 'when the browser restores the page', resume: restoreFromCache },
       { name: 'when the network returns', resume: reconnect },
     ]) {
-      it(`holds protected use until the backend confirms the session ${name}, without extending it`, async () => {
+      it(`keeps the page usable while the backend confirms the session ${name}, without extending it`, async () => {
         await startActiveSession();
         await passTime(5 * MINUTE);
         requestInput().value = 'investigating an incident';
         requestInput().focus();
-        const items: unknown[] = [];
 
         resume();
         await settle();
-        TestBed.inject(HttpClient).get(`${API}/request`).subscribe((response) => items.push(response));
-        press();
+        TestBed.inject(HttpClient).get(`${API}/request`).subscribe();
 
-        expect(lock()).not.toBeNull();
-        http.expectNone(`${API}/request`);
-        http.expectNone(activityUrl);
+        expect(lock()).toBeNull();
+        http.expectOne(`${API}/request`).flush('requests');
 
         http.expectOne(status).flush(leaving(10 * MINUTE));
         await settle();
-        http.expectOne(`${API}/request`).flush('requests');
 
         expect(lock()).toBeNull();
-        expect(items).toEqual(['requests']);
         expect(requestInput().value).toBe('investigating an incident');
         expect(document.activeElement).toBe(requestInput());
         expect(sharedSession()).toEqual({
@@ -991,10 +986,36 @@ describe('application shell browser login session', () => {
       sleep(14 * MINUTE + 15_000);
 
       becomeVisible();
+      await passTime(0);
+      expect(countdown()).toBe('0:45');
+
       http.expectOne(status).flush(leaving(45_000));
       await passTime(0);
-
       expect(countdown()).toBe('0:45');
+    });
+
+    it('signs out when the backend says that the session is over', async () => {
+      await startActiveSession();
+
+      becomeVisible();
+      await settle();
+      reject(http.expectOne(status), 'SESSION_REVOKED');
+
+      expect(await returnToLoginPage()).toContain('signed out');
+    });
+
+    it('stays usable until the deadline when the session cannot be confirmed', async () => {
+      await startActiveSession();
+      await passTime(5 * MINUTE);
+
+      becomeVisible();
+      http.expectOne(status).error(new ProgressEvent('error'));
+      await settle();
+      expect(lock()).toBeNull();
+
+      await passTime(10 * MINUTE);
+      expect(lock()).not.toBeNull();
+      http.expectOne(status);
     });
 
     it('performs the timeout logout when it returns after the deadline', async () => {
@@ -1011,6 +1032,7 @@ describe('application shell browser login session', () => {
 
     it('asks again by itself once the network returns', async () => {
       await startActiveSession();
+      sleep(20 * MINUTE);
       becomeVisible();
       http.expectOne(status).error(new ProgressEvent('error'));
       await settle();
