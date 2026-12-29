@@ -375,8 +375,9 @@ export class SessionCoordinator implements OnDestroy {
     });
   }
 
-  // The tab may have missed a logout, or an extension, while it was away. The session is confirmed before it can be
-  // used again; asking does not extend it.
+  // The tab may have missed a logout, or an extension, while it was away, so it asks; that does not extend the session.
+  // Until its deadline it stays usable meanwhile, as the backend refuses every request of a session that is over. A tab
+  // that is past its deadline, or was locked already, waits for the answer.
   private reconcile(resume: PageResume): void {
     // The Back button brings back a page that already left for the login page, and nothing would move it on.
     if (this.state() === 'terminating' && resume === 'restored') {
@@ -385,6 +386,12 @@ export class SessionCoordinator implements OnDestroy {
     }
     // Nothing to confirm yet, or no longer.
     if (!this.deadline || this.yieldToOtherTab()) return;
+
+    if (this.isUsable()) {
+      this.followDeadline();
+      this.checkStatus();
+      return;
+    }
 
     clearTimeout(this.deadlineTimer);
     this.remainingMsSignal.set(Math.max(0, this.deadline.localDeadline - Date.now()));

@@ -26,10 +26,6 @@ export class SessionLock implements OnDestroy {
   switchingLogin = this.sessionCoordinator.switchingLogin;
   retryOffered = this.sessionCoordinator.retryOffered;
   storageBlocked = this.sessionCoordinator.storageBlocked;
-  // The tab was only away: its deadline has not passed, so most likely it resumes at once. Fixed for as long as the
-  // tab stays locked, so that a later check cannot show the page again.
-  returning =
-    this.sessionCoordinator.state() === 'locked' && Boolean(this.sessionCoordinator.remainingMs());
 
   constructor() {
     this.overlayContainer.inert = true;
