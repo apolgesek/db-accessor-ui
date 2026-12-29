@@ -1,7 +1,13 @@
+// The page never grows beyond the content area, so only the list scrolls. Loading more relies on that.
+:host {
+  display: block;
+  height: 100%;
+}
+
 .notifications-page {
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  height: 100%;
 }
 
 .notifications-page__header {
@@ -21,7 +27,7 @@
 }
 
 .notifications-page__scroller {
-  max-height: calc(100vh - 210px);
+  min-height: 0;
   overflow: auto;
 }
 
