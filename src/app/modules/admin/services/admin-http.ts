@@ -63,6 +63,18 @@ export class AdminHttp {
     });
   }
 
+  revokeRequest(
+    pk: EntityRequest['pk'],
+    sk: EntityRequest['sk'],
+    comment: string,
+  ): Observable<RequestDecisionResponse> {
+    return this.http.put<RequestDecisionResponse>(`${this.baseUrl}/admin/revoke-request`, {
+      pk,
+      sk,
+      comment,
+    });
+  }
+
   getActiveRuleset(
     accountId: string,
     region: string,

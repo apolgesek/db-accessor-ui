@@ -1,4 +1,4 @@
-import { DatePipe, NgClass } from '@angular/common';
+import { DatePipe, NgClass, TitleCasePipe } from '@angular/common';
 import {
   AfterViewInit,
   Component,
@@ -20,7 +20,15 @@ const SCROLL_LOAD_THRESHOLD_PX = 160;
 
 @Component({
   selector: 'app-notifications',
-  imports: [DatePipe, NgClass, NzListModule, NzSpinModule, NzTagModule, NzTypographyModule],
+  imports: [
+    DatePipe,
+    NgClass,
+    NzListModule,
+    NzSpinModule,
+    NzTagModule,
+    NzTypographyModule,
+    TitleCasePipe,
+  ],
   templateUrl: './notifications.html',
   styleUrl: './notifications.scss',
 })

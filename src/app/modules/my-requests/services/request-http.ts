@@ -19,6 +19,10 @@ export class RequestHttp {
     return this.http.get<UserEntityRequestsResponse>(`${this.baseUrl}/request`);
   }
 
+  cancel(requestId: string): Observable<void> {
+    return this.http.post<void>(`${this.baseUrl}/request/${requestId}/cancel`, {});
+  }
+
   unredact(requestId: string, reason: string, paths: string[]): Observable<void> {
     return this.http.post<void>(`${this.baseUrl}/request/${requestId}/unredact`, { reason, paths });
   }

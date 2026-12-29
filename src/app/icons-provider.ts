@@ -18,6 +18,8 @@ import {
   ArrowRightOutline,
   LoadingOutline,
   DatabaseOutline,
+  MinusCircleFill,
+  StopFill,
 } from '@ant-design/icons-angular/icons';
 
 export const icons = [
@@ -40,4 +42,6 @@ export const icons = [
   ArrowRightOutline,
   LoadingOutline,
   DatabaseOutline,
+  MinusCircleFill,
+  StopFill,
 ];

@@ -8,7 +8,7 @@ import { NzMenuModule } from 'ng-zorro-antd/menu';
 import { NzSpinModule } from 'ng-zorro-antd/spin';
 import { ConfigService } from './core';
 import { AuthService } from './core/services/auth.service';
-import { DatePipe, NgClass } from '@angular/common';
+import { DatePipe, NgClass, TitleCasePipe } from '@angular/common';
 import { SpinnerService } from './core/services/spinner.service';
 import { NzButtonModule } from 'ng-zorro-antd/button';
 import { NzAlertModule } from 'ng-zorro-antd/alert';
@@ -35,6 +35,7 @@ import { ActivityReporter } from './core/services/activity-reporter';
     NzSpinModule,
     NgClass,
     DatePipe,
+    TitleCasePipe,
     NzButtonModule,
     NzAlertModule,
     LoadingSkeletonTable,
