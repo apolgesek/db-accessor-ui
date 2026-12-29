@@ -450,7 +450,7 @@ export class NewRuleset implements OnInit {
     this.lockRules(this.matchingScope !== null);
   }
 
-  // The keys as the backend stores them, or null while they are incomplete.
+  // The keys as entered, or null while they are incomplete. The backend stores another spelling of a number as one key.
   private scopeKeys(): (ScopeKeys & { pkOperator: RulesetOperator }) | null {
     const value = this.form.getRawValue();
     if (value.wholeTable) return { targetPk: '', pkOperator: 'BEGINS_WITH' };
@@ -617,7 +617,7 @@ export class NewRuleset implements OnInit {
   // A new scope also conflicts when the entered number is another spelling of a key that has a ruleset already: the
   // backend reduces both to the same key, while the form only finds a scope by the same text.
   private conflictMessage(payload: CreateRulesetRequestPayload): string {
-    return payload.version
+    return payload.version || this.isEditMode
       ? 'Someone else changed this ruleset. Reload the page and try again.'
       : 'These keys already have a ruleset. Update that one instead.';
   }
