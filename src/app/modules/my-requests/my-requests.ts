@@ -1,7 +1,7 @@
 import { DatePipe } from '@angular/common';
 import { Component, inject, OnInit } from '@angular/core';
 import { ReactiveFormsModule } from '@angular/forms';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { NzButtonModule } from 'ng-zorro-antd/button';
@@ -14,6 +14,7 @@ import { NzTableModule } from 'ng-zorro-antd/table';
 import { NzTypographyModule } from 'ng-zorro-antd/typography';
 import { EntityRequestViewModel } from '../../core/models';
 import { UnredactRequests } from '../../shared/unredact-requests/unredact-requests';
+import { NewRequestState } from './new-request/new-request';
 
 dayjs.extend(relativeTime);
 
@@ -47,6 +48,7 @@ function base64urlEncode(str: string): string {
 })
 export class MyRequests implements OnInit {
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
   requests = this.route.snapshot.data['requests'] as {
     items: (EntityRequestViewModel & {
       isAvailable: boolean;
@@ -84,6 +86,16 @@ export class MyRequests implements OnInit {
       const item = this.requests.items.find((x) => x.sk === id);
       item?.unredactRequests?.forEach((x) => (x.showDetails = false));
     }
+  }
+
+  // An expired grant cannot be extended, so this starts a new request for the same record. Its details travel in the
+  // navigation state, because record keys can be personal data and do not belong in a URL.
+  renew(request: EntityRequestViewModel): void {
+    const { duration, table, targetPk, targetSk, reason, issueKey, accountId, region } = request;
+    const state: NewRequestState = {
+      renewedRequest: { duration, table, targetPk, targetSk, reason, issueKey, accountId, region },
+    };
+    this.router.navigate(['/my-requests/new'], { state });
   }
 
   expandAll() {

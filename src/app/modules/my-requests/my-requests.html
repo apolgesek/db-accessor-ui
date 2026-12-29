@@ -86,7 +86,7 @@
               View
             </button>
           } @else if (data.status === 'APPROVED' && !data.isAvailable) {
-            <button nz-button nzType="default" nzBlock [routerLink]="['../record/', data.urlId]">
+            <button nz-button nzType="default" nzBlock (click)="renew(data)">
               <nz-icon nzType="sync" />
               Renew
             </button>

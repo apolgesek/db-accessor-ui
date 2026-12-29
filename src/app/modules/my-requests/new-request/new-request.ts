@@ -18,7 +18,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { NzTypographyModule } from 'ng-zorro-antd/typography';
 import { NzSelectModule } from 'ng-zorro-antd/select';
 import { accountRegionOptions, accountRegions } from '../../../core/account-regions';
-import { KeyValuePipe } from '@angular/common';
+import { KeyValuePipe, Location } from '@angular/common';
 import { NzAlertModule } from 'ng-zorro-antd/alert';
 import { AccountsHttp } from '../services/accounts-http';
 import { isRulesetRequired, RULESET_REQUIRED_MESSAGE } from '../../../core/ruleset-required';
@@ -39,6 +39,9 @@ type RequestFormType = {
   accountId: FormControl<string | null>;
   region: FormControl<string | null>;
 };
+
+// Navigation state with which another page opens the form filled in.
+export type NewRequestState = { renewedRequest?: CreateEntityRequestPayload };
 
 @Component({
   selector: 'app-new-request',
@@ -63,6 +66,9 @@ export class NewRequest implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
+  private readonly location = inject(Location);
+  // Kept until its table can be selected, which takes the tables of its account and region.
+  private renewedRequest: CreateEntityRequestPayload | null = null;
   form!: FormGroup<RequestFormType>;
   accountOptions: { value: string; label: string }[] = [];
   regionOptions: ReturnType<typeof accountRegionOptions> = {};
@@ -150,6 +156,7 @@ export class NewRequest implements OnInit {
         if (tables) {
           this.tables = tables;
           this.form.controls.table.enable();
+          this.fillInRenewedRecord();
         }
       });
 
@@ -167,6 +174,8 @@ export class NewRequest implements OnInit {
         }
         this.form.controls.targetSk.updateValueAndValidity();
       });
+
+    this.fillInRenewedRequest();
   }
 
   submit() {
@@ -197,6 +206,32 @@ export class NewRequest implements OnInit {
           }
         },
       });
+  }
+
+  private fillInRenewedRequest(): void {
+    const renewed = (this.location.getState() as NewRequestState | null)?.renewedRequest;
+    if (!renewed) return;
+
+    this.renewedRequest = renewed;
+    const { accountId, region, duration, reason, issueKey } = renewed;
+    this.form.patchValue({ duration, reason, issueKey });
+    // What is no longer available stays empty for the user to choose.
+    if (!this.accountOptions.some((account) => account.value === accountId)) return;
+    this.form.controls.accountId.setValue(accountId);
+    if (!accountRegions(this.route.snapshot.data['accounts'], accountId).some((r) => r.code === region)) return;
+    this.form.controls.region.setValue(region);
+  }
+
+  private fillInRenewedRecord(): void {
+    const renewed = this.renewedRequest;
+    const { accountId, region, table, targetPk, targetSk } = this.form.controls;
+    if (!renewed || accountId.value !== renewed.accountId || region.value !== renewed.region) return;
+
+    this.renewedRequest = null;
+    if (!this.tables.some(({ name }) => name === renewed.table)) return;
+    table.setValue(renewed.table);
+    targetPk.setValue(renewed.targetPk);
+    if (this.selectedTableHasSortKey) targetSk.setValue(renewed.targetSk ?? null);
   }
 
   private createPayload(): CreateEntityRequestPayload {
