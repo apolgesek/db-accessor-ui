@@ -64,15 +64,6 @@
     </nz-form-control>
   </nz-form-item>
 
-  <app-pii-suggestions
-    [accountId]="form.controls.accountId.value"
-    [region]="form.controls.region.value"
-    [table]="form.controls.table.value"
-    [existingPaths]="rulePaths"
-    [disabled]="form.controls.ruleset.disabled"
-    (pathsSelected)="addSuggestedPaths($event)"
-  />
-
   @if (tableLoadFailed) {
     <nz-alert nzType="error" nzMessage="Tables could not be loaded. Select the region again to retry." />
   }
@@ -190,7 +181,13 @@
         </div>
       }
     </div>
+  }
 
+  <!-- Hidden rather than removed, so that the suggestions are not loaded again. -->
+  <div
+    style="gap: 0.5rem; align-items: center; flex-wrap: wrap"
+    [style.display]="form.controls.noSensitiveFields.value ? 'none' : 'flex'"
+  >
     <button
       nz-button
       type="button"
@@ -200,7 +197,15 @@
     >
       Add rule <nz-icon nzType="plus" nzTheme="outline" />
     </button>
-  }
+    <app-pii-suggestions
+      [accountId]="form.controls.accountId.value"
+      [region]="form.controls.region.value"
+      [table]="form.controls.table.value"
+      [existingPaths]="rulePaths"
+      [disabled]="form.controls.ruleset.disabled"
+      (pathsSelected)="addSuggestedPaths($event)"
+    />
+  </div>
 
   @if (form.hasError('notFound')) {
     <div style="color: #ff4d4f; margin-top: 0.75rem">{{ form.errors?.['notFound'] }}</div>
