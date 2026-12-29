@@ -1,80 +1,27 @@
 @if (accountId && region && table) {
-  <section aria-label="PII suggestions" style="margin-bottom: 1.5rem">
-    @if (loading) {
-      <p role="status">Loading PII suggestions…</p>
-    } @else if (error) {
-      <nz-alert
-        nzType="warning"
-        nzMessage="PII suggestions could not be loaded. You can still enter rules manually."
-      />
-      <button nz-button type="button" (click)="refresh()" style="margin-top: 0.5rem">Retry</button>
-  } @else if (unconfigured) {
-    <p>PII suggestions are unavailable because this table has not been added in Manage tables. You can still enter rules manually.</p>
-  } @else if (response; as data) {
-      <div style="display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap">
-        <span>
-          <strong>{{ data.suggestions.length }} suggested PII paths</strong>
-          @if (data.suggestionsGeneratedAt) {
-            · Generated at
-            {{ data.suggestionsGeneratedAt | date: 'mediumDate' }}
-          }
-        </span>
-        <button
-          nz-button
-          type="button"
-          [disabled]="!data.suggestions.length"
-          (click)="openReview()"
-        >
-          Review
-        </button>
-        <button
-          nz-button
-          nzType="default"
-          type="button"
-          aria-label="Refresh suggestions"
-          title="Refresh suggestions"
-          (click)="refresh()"
-        >
-          <nz-icon nzType="sync" nzTheme="outline" />
-        </button>
-      </div>
-      @if (!data.piiDetectionEnabled) {
-        <p>PII scanning is disabled. Existing suggestions may be out of date.</p>
-      }
-      @if (data.latestScan; as scan) {
-        @if (scan.status !== 'SUCCEEDED') {
-          <p role="status">
-            Latest scan: {{ scan.status }}
-            @if (scan.failureCode) {
-              ({{ scan.failureCode }})
-            }
-            .
-            @if (data.suggestionsGeneratedAt) {
-              Showing suggestions from the previous successful scan.
-            } @else {
-              No successful scan results are available yet.
-            }
-          </p>
-        } @else if (!data.suggestions.length) {
-          <p>No PII paths were suggested by the latest scan. You can still enter rules manually.</p>
-        }
-      } @else {
-        <p>No scan results yet. Scanning can be enabled in Manage tables.</p>
-      }
-      @if (data.suggestionsTruncated) {
-        <nz-alert
-          nzType="warning"
-          [nzMessage]="
-            'Showing ' +
-            data.suggestions.length +
-            ' of ' +
-            data.totalSuggestionCount +
-            ' suggestions due to scan storage limits.'
-          "
-        />
-      }
+  @if (suggestionCount) {
+    <button nz-button type="button" (click)="openReview()">
+      Review suggested PII paths ({{ suggestionCount }})
+    </button>
+  }
+  <span class="status" role="status">
+    {{ statusText }}
+    @if (needsManageTables) {
+      <a routerLink="/admin/configuration/manage-tables" target="_blank">Manage tables</a>
     }
-  </section>
+  </span>
+  @if (!loading) {
+    <button
+      nz-button
+      nzType="text"
+      type="button"
+      aria-label="Refresh PII suggestions"
+      title="Refresh PII suggestions"
+      (click)="refresh()"
+    >
+      <nz-icon nzType="sync" nzTheme="outline" />
+    </button>
+  }
 }
 
 <nz-drawer

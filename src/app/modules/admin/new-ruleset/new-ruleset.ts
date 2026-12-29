@@ -122,7 +122,6 @@ export class NewRuleset implements OnInit {
   addSuggestedPaths(paths: string[]): void {
     const ruleset = this.form.controls.ruleset;
     if (ruleset.disabled) return;
-    this.form.controls.noSensitiveFields.setValue(false);
     const existing = new Set(this.rulePaths.map((path) => path.trim()));
     const additions = [...new Set(paths)].filter((path) => !existing.has(path));
     if (!additions.length) return;

@@ -1,9 +1,10 @@
-import { DatePipe, PercentPipe } from '@angular/common';
+import { DatePipe, formatDate, PercentPipe } from '@angular/common';
 import {
   Component,
   DestroyRef,
   EventEmitter,
   Input,
+  LOCALE_ID,
   OnChanges,
   Output,
   SimpleChanges,
@@ -11,6 +12,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { catchError, of, shareReplay, Subject, switchMap, tap } from 'rxjs';
 import { NzAlertModule } from 'ng-zorro-antd/alert';
 import { NzButtonModule } from 'ng-zorro-antd/button';
@@ -34,9 +36,18 @@ import { AccountsHttp } from '../../my-requests/services/accounts-http';
     NzDrawerModule,
     NzIconDirective,
     NzTableModule,
+    RouterLink,
   ],
   templateUrl: './pii-suggestions.html',
   styles: `
+    :host {
+      display: contents;
+    }
+
+    .status {
+      color: rgba(0, 0, 0, 0.55);
+    }
+
     .checkbox-label {
       position: absolute;
       width: 1px;
@@ -58,8 +69,12 @@ export class PiiSuggestions implements OnChanges {
 
   private readonly adminHttp = inject(AdminHttp);
   private readonly accountsHttp = inject(AccountsHttp);
+  private readonly locale = inject(LOCALE_ID);
   private readonly reload = new Subject<void>();
-  private readonly configuredTablesCache = new Map<string, ReturnType<AccountsHttp['getConfiguredTables']>>();
+  private readonly configuredTablesCache = new Map<
+    string,
+    ReturnType<AccountsHttp['getConfiguredTables']>
+  >();
   response: PiiSuggestionsResponse | null = null;
   loading = false;
   error = false;
@@ -94,10 +109,10 @@ export class PiiSuggestions implements OnChanges {
             catchError(() => {
               this.error = true;
               return of(null);
-            })
+            }),
           );
         }),
-        takeUntilDestroyed(inject(DestroyRef))
+        takeUntilDestroyed(inject(DestroyRef)),
       )
       .subscribe((response) => {
         this.response = response;
@@ -110,20 +125,71 @@ export class PiiSuggestions implements OnChanges {
     const cached = this.configuredTablesCache.get(cacheKey);
     if (cached) return cached;
 
-    const request = this.accountsHttp.getConfiguredTables(accountId, region).pipe(
-      tap({ error: () => this.configuredTablesCache.delete(cacheKey) }),
-      shareReplay({ bufferSize: 1, refCount: false }),
-    );
+    const request = this.accountsHttp
+      .getConfiguredTables(accountId, region)
+      .pipe(
+        tap({ error: () => this.configuredTablesCache.delete(cacheKey) }),
+        shareReplay({ bufferSize: 1, refCount: false }),
+      );
     this.configuredTablesCache.set(cacheKey, request);
     return request;
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['accountId'] || changes['region'] || changes['table']) this.refresh();
+    if (changes['accountId'] || changes['region'] || changes['table']) this.reload.next();
   }
 
+  // The table may have been added in the meantime, so the cached list of tables is dropped too.
   refresh(): void {
+    this.configuredTablesCache.clear();
     this.reload.next();
+  }
+
+  get suggestionCount(): number {
+    return this.response?.suggestions.length ?? 0;
+  }
+
+  // The status text then ends with a link to Manage tables.
+  get needsManageTables(): boolean {
+    return this.unconfigured || this.isScanningOffWithoutResults;
+  }
+
+  get statusText(): string {
+    if (this.loading) return 'Loading PII suggestions…';
+    if (this.error) return 'PII suggestions could not be loaded.';
+    if (this.unconfigured) return 'For PII suggestions, add this table in';
+    if (this.isScanningOffWithoutResults) return 'For PII suggestions, turn on scanning in';
+    if (!this.response) return '';
+
+    const { latestScan, suggestionsGeneratedAt, piiDetectionEnabled } = this.response;
+    const isScanning = latestScan?.status === 'QUEUED' || latestScan?.status === 'RUNNING';
+    const hasNoResult = latestScan?.status === 'FAILED' || latestScan?.status === 'CANCELLED';
+    const failure = latestScan?.failureCode ? ` (${latestScan.failureCode})` : '';
+    const noResult = `The latest PII scan ${latestScan?.status === 'CANCELLED' ? 'was cancelled' : 'failed'}${failure}.`;
+
+    if (!this.suggestionCount) {
+      if (isScanning) return 'PII scan in progress. Refresh to see its suggestions.';
+      if (hasNoResult) return noResult;
+      return latestScan ? 'The latest PII scan suggested no paths.' : 'No PII scan has run yet.';
+    }
+
+    return [
+      suggestionsGeneratedAt &&
+        `Generated ${formatDate(suggestionsGeneratedAt, 'mediumDate', this.locale)}.`,
+      !piiDetectionEnabled && 'Scanning is off, so they may be out of date.',
+      isScanning && 'A new scan is in progress.',
+      hasNoResult && noResult,
+      this.response.suggestionsTruncated &&
+        `Showing ${this.suggestionCount} of ${this.response.totalSuggestionCount} due to storage limits.`,
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  private get isScanningOffWithoutResults(): boolean {
+    return Boolean(
+      this.response && !this.response.piiDetectionEnabled && !this.response.suggestionsGeneratedAt,
+    );
   }
 
   isExisting(path: string): boolean {
