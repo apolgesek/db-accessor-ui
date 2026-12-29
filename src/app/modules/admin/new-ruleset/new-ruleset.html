@@ -77,45 +77,53 @@
     <nz-alert nzType="error" nzMessage="Tables could not be loaded. Select the region again to retry." />
   }
 
-  <div style="display: flex; gap: 0.5rem; align-items: flex-start">
-    <nz-form-item style="flex: 1">
-      <nz-form-label nzRequired>Target PK</nz-form-label>
-      <nz-form-control nzErrorTip="Target PK is required.">
-        <input nz-input formControlName="targetPk" placeholder="Partition key" />
-      </nz-form-control>
-    </nz-form-item>
+  <nz-form-item>
+    <nz-form-control>
+      <label nz-checkbox formControlName="wholeTable">All records in this table</label>
+    </nz-form-control>
+  </nz-form-item>
 
-    <nz-form-item style="width: 20%">
-      <nz-form-label nzRequired>PK Operator</nz-form-label>
-      <nz-form-control nzErrorTip="PK Operator is required.">
-        <nz-select formControlName="pkOperator" nzPlaceHolder="Select operator">
-          @for (opt of operatorOptions; track opt.value) {
-            <nz-option [nzValue]="opt.value" [nzLabel]="opt.label"></nz-option>
-          }
-        </nz-select>
-      </nz-form-control>
-    </nz-form-item>
-  </div>
+  @if (!form.controls.wholeTable.value) {
+    <div style="display: flex; gap: 0.5rem; align-items: flex-start">
+      <nz-form-item style="flex: 1">
+        <nz-form-label nzRequired>Target PK</nz-form-label>
+        <nz-form-control nzErrorTip="Target PK is required.">
+          <input nz-input formControlName="targetPk" placeholder="Partition key" />
+        </nz-form-control>
+      </nz-form-item>
 
-  <div style="display: flex; gap: 0.5rem; align-items: flex-start">
-    <nz-form-item style="flex: 1">
-      <nz-form-label>Target SK</nz-form-label>
-      <nz-form-control>
-        <input nz-input formControlName="targetSk" placeholder="Sort key (optional)" />
-      </nz-form-control>
-    </nz-form-item>
+      <nz-form-item style="width: 20%">
+        <nz-form-label nzRequired>PK Operator</nz-form-label>
+        <nz-form-control nzErrorTip="PK Operator is required.">
+          <nz-select formControlName="pkOperator" nzPlaceHolder="Select operator">
+            @for (opt of operatorOptions; track opt.value) {
+              <nz-option [nzValue]="opt.value" [nzLabel]="opt.label"></nz-option>
+            }
+          </nz-select>
+        </nz-form-control>
+      </nz-form-item>
+    </div>
 
-    <nz-form-item style="width: 20%">
-      <nz-form-label>SK Operator</nz-form-label>
-      <nz-form-control nzErrorTip="SK Operator is required when Target SK is set.">
-        <nz-select formControlName="skOperator" nzPlaceHolder="Select operator">
-          @for (opt of operatorOptions; track opt.value) {
-            <nz-option [nzValue]="opt.value" [nzLabel]="opt.label"></nz-option>
-          }
-        </nz-select>
-      </nz-form-control>
-    </nz-form-item>
-  </div>
+    <div style="display: flex; gap: 0.5rem; align-items: flex-start">
+      <nz-form-item style="flex: 1">
+        <nz-form-label>Target SK</nz-form-label>
+        <nz-form-control>
+          <input nz-input formControlName="targetSk" placeholder="Sort key (optional)" />
+        </nz-form-control>
+      </nz-form-item>
+
+      <nz-form-item style="width: 20%">
+        <nz-form-label>SK Operator</nz-form-label>
+        <nz-form-control nzErrorTip="SK Operator is required when Target SK is set.">
+          <nz-select formControlName="skOperator" nzPlaceHolder="Select operator">
+            @for (opt of operatorOptions; track opt.value) {
+              <nz-option [nzValue]="opt.value" [nzLabel]="opt.label"></nz-option>
+            }
+          </nz-select>
+        </nz-form-control>
+      </nz-form-item>
+    </div>
+  }
 
   @if (matchingScope) {
     <ng-template #existingScope>
@@ -129,62 +137,70 @@
   }
   <h4 nz-typography style="margin-top: 1rem">Ruleset</h4>
 
-  <div formArrayName="ruleset">
-    @for (rule of rulesetControls; track rule; let i = $index) {
-      <div
-        [formGroupName]="i"
-        style="
-          display: flex;
-          gap: 0.5rem;
-          align-items: flex-start;
-          padding: 0.75rem;
-          border: 1px solid #f0f0f0;
-          margin-bottom: 0.75rem;
-        "
-      >
-        <nz-form-item style="flex: 1; margin-bottom: 0">
-          <nz-form-label nzRequired>Path</nz-form-label>
-          <nz-form-control [nzErrorTip]="pathErrTpl">
-            <input nz-input formControlName="path" maxlength="255" />
-            <ng-template #pathErrTpl let-control>
-              @if (control.hasError('required')) {
-                Path is required.
-              }
-              @if (control.hasError('maxlength')) {
-                Max length is 255.
-              }
-            </ng-template>
-          </nz-form-control>
-        </nz-form-item>
+  <nz-form-item>
+    <nz-form-control>
+      <label nz-checkbox formControlName="noSensitiveFields">No sensitive fields in this scope</label>
+    </nz-form-control>
+  </nz-form-item>
 
-        <nz-form-item style="margin-bottom: 0">
-          <nz-form-label>&nbsp;</nz-form-label>
-          <nz-form-control>
-            <button
-              nz-button
-              type="button"
-              nzType="default"
-              nzDanger
-              (click)="removeRule(i)"
-              [disabled]="rulesetControls.length === 1 || form.controls.ruleset.disabled"
-            >
-              Remove rule <nz-icon nzType="close" nzTheme="outline" />
-            </button>
-          </nz-form-control>
-        </nz-form-item>
-      </div>
-    }
-  </div>
+  @if (!form.controls.noSensitiveFields.value) {
+    <div formArrayName="ruleset">
+      @for (rule of rulesetControls; track rule; let i = $index) {
+        <div
+          [formGroupName]="i"
+          style="
+            display: flex;
+            gap: 0.5rem;
+            align-items: flex-start;
+            padding: 0.75rem;
+            border: 1px solid #f0f0f0;
+            margin-bottom: 0.75rem;
+          "
+        >
+          <nz-form-item style="flex: 1; margin-bottom: 0">
+            <nz-form-label nzRequired>Path</nz-form-label>
+            <nz-form-control [nzErrorTip]="pathErrTpl">
+              <input nz-input formControlName="path" maxlength="255" />
+              <ng-template #pathErrTpl let-control>
+                @if (control.hasError('required')) {
+                  Path is required.
+                }
+                @if (control.hasError('maxlength')) {
+                  Max length is 255.
+                }
+              </ng-template>
+            </nz-form-control>
+          </nz-form-item>
 
-  <button
-    nz-button
-    type="button"
-    nzType="default"
-    (click)="addRule()"
-    [disabled]="form.controls.ruleset.disabled"
-  >
-    Add rule <nz-icon nzType="plus" nzTheme="outline" />
-  </button>
+          <nz-form-item style="margin-bottom: 0">
+            <nz-form-label>&nbsp;</nz-form-label>
+            <nz-form-control>
+              <button
+                nz-button
+                type="button"
+                nzType="default"
+                nzDanger
+                (click)="removeRule(i)"
+                [disabled]="rulesetControls.length === 1 || form.controls.ruleset.disabled"
+              >
+                Remove rule <nz-icon nzType="close" nzTheme="outline" />
+              </button>
+            </nz-form-control>
+          </nz-form-item>
+        </div>
+      }
+    </div>
+
+    <button
+      nz-button
+      type="button"
+      nzType="default"
+      (click)="addRule()"
+      [disabled]="form.controls.ruleset.disabled"
+    >
+      Add rule <nz-icon nzType="plus" nzTheme="outline" />
+    </button>
+  }
 
   @if (form.hasError('notFound')) {
     <div style="color: #ff4d4f; margin-top: 0.75rem">{{ form.errors?.['notFound'] }}</div>
@@ -196,6 +212,15 @@
   }
   @if (form.hasError('rulesetLoad')) {
     <div style="color: #ff4d4f; margin-top: 0.75rem">{{ form.errors?.['rulesetLoad'] }}</div>
+  }
+
+  @if (saveError) {
+    <nz-alert
+      style="margin-top: 0.75rem"
+      nzType="error"
+      [nzMessage]="saveError"
+      nzShowIcon
+    />
   }
 
   <div style="display: flex; justify-content: end; margin-top: 2rem">

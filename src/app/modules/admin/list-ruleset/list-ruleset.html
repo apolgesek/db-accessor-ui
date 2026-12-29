@@ -71,6 +71,7 @@
       <th nzWidth="140px">PK Operator</th>
       <th>Target SK</th>
       <th nzWidth="140px">SK Operator</th>
+      <th nzWidth="165px">Redacted paths</th>
       <th nzWidth="165px">Updated at</th>
       <th nzWidth="100px">Actions</th>
     </tr>
@@ -82,10 +83,16 @@
           [nzExpand]="expandSet.has(row.scopeKey)"
           (nzExpandChange)="onExpandChange(row.scopeKey, $event)"
         ></td>
-        <td>{{ row.targetPk }}</td>
-        <td>{{ row.pkOperator ?? '—' }}</td>
+        @if (isWholeTableScope(row)) {
+          <td>All records</td>
+          <td>—</td>
+        } @else {
+          <td>{{ row.targetPk }}</td>
+          <td>{{ row.pkOperator ?? '—' }}</td>
+        }
         <td>{{ row.targetSk ?? '—' }}</td>
         <td>{{ row.skOperator ?? '—' }}</td>
+        <td>{{ row.paths.length || 'No sensitive fields' }}</td>
         <td>{{ row.updatedAt | date: 'dd/MM/yyyy HH:mm' }}</td>
         <td>
           <button
@@ -114,6 +121,8 @@
         <strong>Paths:</strong>
         @for (path of row.paths; track path) {
           <div>{{ path }}</div>
+        } @empty {
+          <div>No sensitive fields</div>
         }
       </tr>
     }
