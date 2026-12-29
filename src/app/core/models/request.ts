@@ -48,7 +48,7 @@ export type EntityRequest = {
   table: string;
   userId: string;
   targetPk: string;
-  targetSk: string;
+  targetSk?: string; // only for tables with a sort key
   comment?: string | null;
   rejectedBy?: RejectedBy;
   approvedBy?: ApprovedBy[];

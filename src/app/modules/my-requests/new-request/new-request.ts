@@ -21,6 +21,7 @@ import { accountRegionOptions, accountRegions } from '../../../core/account-regi
 import { KeyValuePipe, Location } from '@angular/common';
 import { NzAlertModule } from 'ng-zorro-antd/alert';
 import { AccountsHttp } from '../services/accounts-http';
+import { invalidKeyMessage } from '../../../core/invalid-key';
 import { isRulesetRequired, RULESET_REQUIRED_MESSAGE } from '../../../core/ruleset-required';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
@@ -199,7 +200,10 @@ export class NewRequest implements OnInit {
           this.router.navigate(['/my-requests/all']);
         },
         error: (err) => {
-          if (err.status === 404) {
+          const invalidKey = invalidKeyMessage(err);
+          if (invalidKey) {
+            this.form.setErrors({ invalidKey });
+          } else if (err.status === 404) {
             this.form.setErrors({ notFound: 'Target entity not found' });
           } else if (isRulesetRequired(err)) {
             this.form.setErrors({ rulesetRequired: RULESET_REQUIRED_MESSAGE });
