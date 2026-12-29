@@ -23,7 +23,7 @@ import { WEB_SOCKET_FACTORY } from '../web-socket-factory';
 export type RequestNotification = {
   id: string;
   userId: string;
-  status: 'APPROVED' | 'REJECTED';
+  status: 'APPROVED' | 'REJECTED' | 'REVOKED';
   requestId: string;
   requestPk: string;
   requestSk: string;

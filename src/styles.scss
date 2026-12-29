@@ -30,8 +30,13 @@ body {
 }
 
 .rejected,
+.revoked,
 .expired {
   color: #a8071a;
+}
+
+.cancelled {
+  color: #595959;
 }
 
 .admin {

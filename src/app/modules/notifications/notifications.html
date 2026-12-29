@@ -29,7 +29,7 @@
                     class="notifications-page__status-tag"
                     [nzColor]="notification.status === 'APPROVED' ? 'success' : 'error'"
                   >
-                    {{ notification.status === 'APPROVED' ? 'Approved' : 'Rejected' }}
+                    {{ notification.status | titlecase }}
                   </nz-tag>
                   <span class="notifications-page__time">
                     {{ notification.createdAt | date: 'dd/MM/yyyy HH:mm' }}

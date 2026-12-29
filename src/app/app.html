@@ -81,10 +81,10 @@
                           class="app__notification-status"
                           [ngClass]="{
                             approved: notification.status === 'APPROVED',
-                            rejected: notification.status === 'REJECTED',
+                            rejected: notification.status !== 'APPROVED',
                           }"
                         >
-                          {{ notification.status === 'APPROVED' ? 'Approved' : 'Rejected' }}
+                          {{ notification.status | titlecase }}
                         </span>
                         <span class="app__notification-time">
                           {{ notification.createdAt | date: 'dd/MM/yyyy HH:mm' }}

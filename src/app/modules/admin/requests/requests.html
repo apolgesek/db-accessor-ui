@@ -50,7 +50,7 @@
           <div nz-col nzSpan="4"><strong>Jira issue:</strong> {{ data.issueKey }}</div>
           <div nz-col nzSpan="20"><strong>Reason:</strong> {{ data.reason }}</div>
         </div>
-        @if (data.status === 'APPROVED' || data.status === 'REJECTED') {
+        @if (data.status !== 'PENDING') {
           <div nz-row style="margin-top: 1rem; background-color: #fff4db; padding: 1rem">
             @if (data.adminApprovedAt) {
               <div nz-row>
@@ -73,10 +73,52 @@
             @if (data.comment) {
               <div nz-col nzSpan="24"><strong>Comment:</strong> {{ data.comment }}</div>
             }
+            @if (data.revokedBy; as revokedBy) {
+              <div nz-col nzSpan="24">
+                <strong>Revoked at:</strong>
+                {{ revokedBy.revokedAt | date: 'dd/MM/yyyy HH:mm' }}, by
+                <span class="admin-requests__admin">{{ revokedBy.username }}</span>
+              </div>
+              <div nz-col nzSpan="24">
+                <strong>Revocation comment:</strong> {{ revokedBy.comment }}
+              </div>
+            }
+            @if (data.cancelledAt) {
+              <div nz-col nzSpan="24">
+                <strong>Cancelled at:</strong>
+                {{ data.cancelledAt | date: 'dd/MM/yyyy HH:mm' }}, by the requester
+              </div>
+            }
           </div>
           <app-unredact-requests
             [unredactRequests]="data.unredactRequests ?? []"
           ></app-unredact-requests>
+        }
+        @if (data.isActive) {
+          <div style="display: flex; gap: 1rem; margin-top: 1.5rem">
+            <nz-form-control>
+              <nz-textarea-count [nzMaxCharacterCount]="500">
+                <textarea
+                  [(ngModel)]="data.revocationComment"
+                  nz-input
+                  rows="2"
+                  cols="50"
+                  maxlength="500"
+                  placeholder="Tell the requester why you revoke the access"
+                ></textarea>
+              </nz-textarea-count>
+            </nz-form-control>
+            <button
+              nz-button
+              nzType="default"
+              nzDanger
+              [disabled]="!data.revocationComment?.trim()"
+              (click)="revoke(data)"
+            >
+              <nz-icon nzType="close" nzTheme="outline" />
+              Revoke access
+            </button>
+          </div>
         }
         @if (data.status === 'PENDING') {
           <div

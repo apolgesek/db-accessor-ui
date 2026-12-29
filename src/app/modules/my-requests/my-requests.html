@@ -35,7 +35,7 @@
           <div class="my-requests__duration-progress-row">
             <div
               class="my-requests__request-progress"
-              [class.my-requests__request-progress--neutral]="!data.adminApprovedAt"
+              [class.my-requests__request-progress--neutral]="data.status !== 'APPROVED'"
               [class.my-requests__request-progress--expired]="data.isExpired"
               [class.my-requests__request-progress--warning]="
                 !data.isExpired &&
@@ -64,6 +64,20 @@
               nzTheme="fill"
               class="my-requests__status-icon my-requests__status-icon--rejected"
             />
+          } @else if (data.status === 'REVOKED') {
+            <nz-icon
+              nzType="stop"
+              nzTheme="fill"
+              title="Access revoked"
+              class="my-requests__status-icon my-requests__status-icon--rejected"
+            />
+          } @else if (data.status === 'CANCELLED') {
+            <nz-icon
+              nzType="minus-circle"
+              nzTheme="fill"
+              title="Cancelled"
+              class="my-requests__status-icon my-requests__status-icon--cancelled"
+            />
           } @else {
             <nz-icon
               nzType="clock-circle"
@@ -90,6 +104,20 @@
               <nz-icon nzType="sync" />
               Renew
             </button>
+          } @else if (data.status === 'PENDING') {
+            <button
+              nz-button
+              nzType="default"
+              nzBlock
+              nz-popconfirm
+              nzPopconfirmTitle="Cancel this request?"
+              nzOkText="Cancel request"
+              nzCancelText="Keep"
+              (nzOnConfirm)="cancel(data.urlId)"
+            >
+              <nz-icon nzType="close" />
+              Cancel
+            </button>
           }
         </td>
       </tr>
@@ -102,7 +130,9 @@
           <div nz-col nzSpan="12"><strong>Jira issue:</strong> {{ data.issueKey }}</div>
           <div nz-col nzSpan="12"><strong>Reason:</strong> {{ data.reason }}</div>
         </div>
-        @if (data.status === 'APPROVED' || data.status === 'REJECTED') {
+        @if (
+          data.status === 'APPROVED' || data.status === 'REJECTED' || data.status === 'REVOKED'
+        ) {
           <div nz-row style="margin-top: 1rem; background-color: #fff4db; padding: 1rem">
             @if (data.adminApprovedAt) {
               <div nz-row>
@@ -115,6 +145,16 @@
             }
             @if (data.comment) {
               <div nz-col nzSpan="24"><strong>Comment:</strong> {{ data.comment }}</div>
+            }
+            @if (data.revokedBy; as revokedBy) {
+              <div nz-col nzSpan="24">
+                <strong>Revoked at:</strong>
+                {{ revokedBy.revokedAt | date: 'dd/MM/yyyy HH:mm' }}, by
+                <span class="my-requests__admin">{{ revokedBy.username }}</span>
+              </div>
+              <div nz-col nzSpan="24">
+                <strong>Revocation comment:</strong> {{ revokedBy.comment }}
+              </div>
             }
           </div>
           <app-unredact-requests

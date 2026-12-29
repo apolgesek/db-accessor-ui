@@ -10,6 +10,13 @@ export type RejectedBy = {
   username: string;
 };
 
+export type RevokedBy = {
+  role: 'ADMIN';
+  revokedAt: string;
+  username: string;
+  comment: string;
+};
+
 export type UnredactRequest = {
   requestId: string;
   createdAt: string;
@@ -32,7 +39,7 @@ export type EntityRequest = {
   sk: string;
   accountId: string;
   createdAt: string;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | 'REVOKED';
   reason: string;
   issueKey: string;
   requestId: string;
@@ -45,6 +52,8 @@ export type EntityRequest = {
   comment?: string | null;
   rejectedBy?: RejectedBy;
   approvedBy?: ApprovedBy[];
+  revokedBy?: RevokedBy;
+  cancelledAt?: string;
   unredactRequests?: UnredactRequestViewModel[];
 };
 
