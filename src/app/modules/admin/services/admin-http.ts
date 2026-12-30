@@ -4,6 +4,8 @@ import { Observable } from 'rxjs';
 import { BASE_URL } from '../../../core';
 import {
   ActiveRulesetResponse,
+  AuditLogFilter,
+  AuditLogPage,
   ConfiguredDynamoDbTable,
   CreateConfiguredDynamoDbTablePayload,
   CreateRulesetRequestPayload,
@@ -73,6 +75,14 @@ export class AdminHttp {
       sk,
       comment,
     });
+  }
+
+  getAuditLog(filter: AuditLogFilter, limit: number, cursor?: string): Observable<AuditLogPage> {
+    let params = new HttpParams().set('limit', limit);
+    for (const [name, value] of Object.entries({ ...filter, cursor })) {
+      if (value !== undefined) params = params.set(name, value);
+    }
+    return this.http.get<AuditLogPage>(`${this.baseUrl}/admin/audit-log`, { params });
   }
 
   getActiveRuleset(

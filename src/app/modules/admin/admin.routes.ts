@@ -5,6 +5,7 @@ import { map } from 'rxjs';
 import { REQUESTS_FILTER } from '../../core';
 import { EntityRequest } from '../../core/models';
 import { AccountsHttp } from '../my-requests/services/accounts-http';
+import { AuditLog } from './audit-log/audit-log';
 import { ConfigurationDashboard } from './configuration-dashboard/configuration-dashboard';
 import { ListRuleset } from './list-ruleset/list-ruleset';
 import { ManageTables } from './manage-tables/manage-tables';
@@ -48,6 +49,13 @@ export const ADMIN_ROUTES: Routes = [
     resolve: {
       title: () => 'Pending requests',
       requests: () => inject(AdminHttp).getPendingRequests(),
+    },
+  },
+  {
+    path: 'audit-log',
+    component: AuditLog,
+    resolve: {
+      accounts: () => inject(AccountsHttp).getAccounts(),
     },
   },
   {

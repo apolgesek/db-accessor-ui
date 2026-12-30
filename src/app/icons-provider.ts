@@ -20,6 +20,8 @@ import {
   DatabaseOutline,
   MinusCircleFill,
   StopFill,
+  AuditOutline,
+  DownloadOutline,
 } from '@ant-design/icons-angular/icons';
 
 export const icons = [
@@ -44,4 +46,6 @@ export const icons = [
   DatabaseOutline,
   MinusCircleFill,
   StopFill,
+  AuditOutline,
+  DownloadOutline,
 ];
