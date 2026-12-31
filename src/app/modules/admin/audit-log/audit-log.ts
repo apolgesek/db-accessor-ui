@@ -48,6 +48,7 @@ const MAX_EXPORTED_ENTRIES = 10_000;
     NzTypographyModule,
   ],
   templateUrl: './audit-log.html',
+  styleUrl: './audit-log.scss',
 })
 export class AuditLog implements OnInit {
   private readonly accounts = inject(ActivatedRoute).snapshot.data['accounts'] as AwsAccountsResponse;

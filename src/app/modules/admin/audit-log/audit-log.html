@@ -101,64 +101,66 @@
   </ng-template>
 }
 
-<nz-table
-  [nzData]="entries"
-  [nzFrontPagination]="false"
-  [nzShowPagination]="false"
-  [nzLoading]="isLoading"
-  [nzNoResult]="noEntries"
-  nzTableLayout="fixed"
-  [nzScroll]="{ x: '1100px' }"
->
-  <thead>
-    <tr>
-      <th nzWidth="80px">
-        <nz-icon
-          nzType="plus"
-          class="ant-table-row-expand-icon"
-          style="margin-right: 0.5rem"
-          (click)="expandAll()"
-        />
-        <nz-icon nzType="minus" class="ant-table-row-expand-icon" (click)="collapseAll()" />
-      </th>
-      <th nzWidth="170px">Time (UTC)</th>
-      <th>Username</th>
-      <th nzWidth="130px">Account</th>
-      <th nzWidth="130px">Region</th>
-      <th>Table</th>
-      <th>Target PK</th>
-      <th>Target SK</th>
-    </tr>
-  </thead>
-  <tbody>
-    @for (entry of entries; track getKey(entry)) {
-      <tr>
-        <td
-          [nzExpand]="expandSet.has(getKey(entry))"
-          (nzExpandChange)="onExpandChange(entry, $event)"
-        ></td>
-        <td>{{ entry.createdAt | date: 'dd/MM/yyyy HH:mm:ss' : 'UTC' }}</td>
-        <td nzBreakWord>{{ entry.userId }}</td>
-        <td>{{ entry.accountId ?? NOT_RECORDED }}</td>
-        <td>{{ entry.region ?? NOT_RECORDED }}</td>
-        <td nzBreakWord>{{ entry.table }}</td>
-        <td nzBreakWord>{{ entry.targetPk }}</td>
-        <td nzBreakWord>{{ entry.targetSk ?? '—' }}</td>
+<div class="table-scroll">
+  <nz-table
+    [nzData]="entries"
+    [nzFrontPagination]="false"
+    [nzShowPagination]="false"
+    [nzLoading]="isLoading"
+    [nzNoResult]="noEntries"
+  >
+    <thead>
+      <tr class="one-line">
+        <th>
+          <div class="expand-all">
+            <nz-icon
+              nzType="plus"
+              class="ant-table-row-expand-icon"
+              style="margin-right: 0.5rem"
+              (click)="expandAll()"
+            />
+            <nz-icon nzType="minus" class="ant-table-row-expand-icon" (click)="collapseAll()" />
+          </div>
+        </th>
+        <th>Time (UTC)</th>
+        <th>Username</th>
+        <th>Account</th>
+        <th>Region</th>
+        <th>Table</th>
+        <th>Target PK</th>
+        <th>Target SK</th>
       </tr>
-      <tr [nzExpand]="expandSet.has(getKey(entry))">
-        <div><strong>Request ID:</strong> {{ entry.requestId ?? NOT_RECORDED }}</div>
-        <div><strong>Jira issue:</strong> {{ entry.issueKey ?? NOT_RECORDED }}</div>
-        <div><strong>Record found:</strong> {{ describeRecordFound(entry) }}</div>
-        <div style="margin-top: 0.5rem"><strong>Unredacted paths:</strong></div>
-        @for (path of entry.unredactedPaths; track path) {
-          <div>{{ path }}</div>
-        } @empty {
-          <div>{{ entry.unredactedPaths ? 'None' : NOT_RECORDED }}</div>
-        }
-      </tr>
-    }
-  </tbody>
-</nz-table>
+    </thead>
+    <tbody>
+      @for (entry of entries; track getKey(entry)) {
+        <tr>
+          <td
+            [nzExpand]="expandSet.has(getKey(entry))"
+            (nzExpandChange)="onExpandChange(entry, $event)"
+          ></td>
+          <td class="one-line">{{ entry.createdAt | date: 'dd/MM/yyyy HH:mm:ss' : 'UTC' }}</td>
+          <td><div class="long-value">{{ entry.userId }}</div></td>
+          <td class="one-line">{{ entry.accountId ?? NOT_RECORDED }}</td>
+          <td class="one-line">{{ entry.region ?? NOT_RECORDED }}</td>
+          <td><div class="long-value">{{ entry.table }}</div></td>
+          <td><div class="long-value">{{ entry.targetPk }}</div></td>
+          <td><div class="long-value">{{ entry.targetSk ?? '—' }}</div></td>
+        </tr>
+        <tr [nzExpand]="expandSet.has(getKey(entry))">
+          <div><strong>Request ID:</strong> {{ entry.requestId ?? NOT_RECORDED }}</div>
+          <div><strong>Jira issue:</strong> {{ entry.issueKey ?? NOT_RECORDED }}</div>
+          <div><strong>Record found:</strong> {{ describeRecordFound(entry) }}</div>
+          <div style="margin-top: 0.5rem"><strong>Unredacted paths:</strong></div>
+          @for (path of entry.unredactedPaths; track path) {
+            <div>{{ path }}</div>
+          } @empty {
+            <div>{{ entry.unredactedPaths ? 'None' : NOT_RECORDED }}</div>
+          }
+        </tr>
+      }
+    </tbody>
+  </nz-table>
+</div>
 
 <ng-template #noEntries>
   @if (nextCursor) {
