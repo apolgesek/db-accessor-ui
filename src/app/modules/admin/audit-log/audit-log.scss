@@ -1,0 +1,19 @@
+// The columns get their widths from their content. A narrow window scrolls the table sideways.
+.table-scroll {
+  overflow-x: auto;
+}
+
+.expand-all {
+  display: flex;
+}
+
+.one-line {
+  white-space: nowrap;
+}
+
+// Wraps only values that are long for the window, such as some record keys.
+.long-value {
+  width: max-content;
+  max-width: 25vw;
+  overflow-wrap: break-word;
+}

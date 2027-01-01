@@ -68,7 +68,7 @@ Work from the repo root. This repo owns the Angular 20 UI. Sibling `db-accessor`
 - Make focused changes; avoid unrelated style churn in templates and SCSS.
 - Preserve existing user changes in the working tree.
 - Run the narrowest useful check first, then `npm run build` for route/template/type changes.
-- Use throwaway tests to verify code changes and remove them after verification. Add permanent tests only when explicitly requested. Exception: `src/app/app.spec.ts` is the approved permanent application-shell suite for browser login sessions (db-accessor#159); keep it passing, and CI runs it. So is `src/app/auth/token-renewal.spec.ts`, which runs several tabs with the real OIDC library.
+- Use throwaway tests to verify code changes and remove them after verification. Add permanent tests only when explicitly requested. Exception: `src/app/app.spec.ts` is the approved permanent application-shell suite for browser login sessions (db-accessor#159); keep it passing, and CI runs it. So is `src/app/auth/token-renewal.spec.ts`, which runs several tabs with the real OIDC library. `src/app/modules/admin/audit-log/audit-log-csv.spec.ts` is the third: it keeps exported record keys from running as spreadsheet formulas.
 - Starting a dev server is useful for UI work; use `npm run start` and report the local URL.
 - Never commit, deploy, or open PRs unless explicitly asked.
 - When commits are requested, use `feat`, `fix`, `refactor`, or `chore`; CI validates conventional commits and derives release labels from them.

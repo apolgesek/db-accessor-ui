@@ -1,0 +1,177 @@
+<h3 nz-typography>Audit log</h3>
+<p>Every record access, newest first. Dates and times are in UTC.</p>
+
+<div style="display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; margin-bottom: 1.5rem">
+  <nz-range-picker
+    [(ngModel)]="dates"
+    (ngModelChange)="reload()"
+    [nzAllowClear]="false"
+    nzFormat="dd/MM/yyyy"
+  ></nz-range-picker>
+
+  <input
+    #user
+    nz-input
+    [value]="selectedUser"
+    (change)="onUserChange(user.value)"
+    maxlength="128"
+    placeholder="Exact username"
+    aria-label="Exact username"
+    style="width: 200px"
+  />
+
+  <nz-select
+    [ngModel]="selectedAccount"
+    (ngModelChange)="onAccountChange($event)"
+    nzShowSearch
+    nzAllowClear
+    nzPlaceHolder="All accounts"
+    style="min-width: 280px"
+  >
+    @for (opt of accountOptions; track opt.value) {
+      <nz-option [nzValue]="opt.value" [nzLabel]="opt.label"></nz-option>
+    }
+  </nz-select>
+
+  <nz-select
+    [ngModel]="selectedRegion"
+    (ngModelChange)="onRegionChange($event)"
+    [nzDisabled]="!selectedAccount"
+    nzNotFoundContent="No available regions for this account"
+    nzShowSearch
+    nzAllowClear
+    [nzPlaceHolder]="selectedAccount ? 'All regions' : 'Select an account first'"
+    style="min-width: 200px"
+  >
+    @for (region of regionOptions | keyvalue; track region.key) {
+      <nz-option-group [nzLabel]="region.key">
+        @for (opt of region.value; track opt.value) {
+          <nz-option [nzValue]="opt.value" [nzLabel]="opt.label"></nz-option>
+        }
+      </nz-option-group>
+    }
+  </nz-select>
+
+  <nz-select
+    [(ngModel)]="selectedTable"
+    (ngModelChange)="reload()"
+    [nzDisabled]="!selectedRegion"
+    [nzLoading]="isLoadingTables"
+    nzShowSearch
+    nzAllowClear
+    [nzPlaceHolder]="selectedRegion ? 'All tables' : 'Select a region first'"
+    style="min-width: 200px"
+  >
+    @for (table of tables; track table.name) {
+      <nz-option [nzValue]="table.name" [nzLabel]="table.name"></nz-option>
+    }
+  </nz-select>
+
+  <button
+    nz-button
+    nzType="default"
+    type="button"
+    [nzLoading]="isExporting"
+    [disabled]="isLoading || !entries.length && !nextCursor"
+    (click)="exportCsv()"
+  >
+    <nz-icon nzType="download" nzTheme="outline" />
+    Export CSV
+  </button>
+</div>
+
+@if (isPeriodTooLong) {
+  <nz-alert
+    nzType="warning"
+    nzShowIcon
+    [nzMessage]="'Choose a period of at most ' + MAX_DAYS + ' days.'"
+    style="margin-bottom: 1rem"
+  />
+}
+@if (hasFailed) {
+  <nz-alert
+    nzType="error"
+    nzShowIcon
+    nzMessage="The audit log could not be loaded"
+    [nzAction]="retry"
+    style="margin-bottom: 1rem"
+  />
+  <ng-template #retry>
+    <button nz-button nzSize="small" type="button" (click)="loadMore()">Retry</button>
+  </ng-template>
+}
+
+<div class="table-scroll">
+  <nz-table
+    [nzData]="entries"
+    [nzFrontPagination]="false"
+    [nzShowPagination]="false"
+    [nzLoading]="isLoading"
+    [nzNoResult]="noEntries"
+  >
+    <thead>
+      <tr class="one-line">
+        <th>
+          <div class="expand-all">
+            <nz-icon
+              nzType="plus"
+              class="ant-table-row-expand-icon"
+              style="margin-right: 0.5rem"
+              (click)="expandAll()"
+            />
+            <nz-icon nzType="minus" class="ant-table-row-expand-icon" (click)="collapseAll()" />
+          </div>
+        </th>
+        <th>Time (UTC)</th>
+        <th>Username</th>
+        <th>Account</th>
+        <th>Region</th>
+        <th>Table</th>
+        <th>Target PK</th>
+        <th>Target SK</th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (entry of entries; track getKey(entry)) {
+        <tr>
+          <td
+            [nzExpand]="expandSet.has(getKey(entry))"
+            (nzExpandChange)="onExpandChange(entry, $event)"
+          ></td>
+          <td class="one-line">{{ entry.createdAt | date: 'dd/MM/yyyy HH:mm:ss' : 'UTC' }}</td>
+          <td><div class="long-value">{{ entry.userId }}</div></td>
+          <td class="one-line">{{ entry.accountId ?? NOT_RECORDED }}</td>
+          <td class="one-line">{{ entry.region ?? NOT_RECORDED }}</td>
+          <td><div class="long-value">{{ entry.table }}</div></td>
+          <td><div class="long-value">{{ entry.targetPk }}</div></td>
+          <td><div class="long-value">{{ entry.targetSk ?? '—' }}</div></td>
+        </tr>
+        <tr [nzExpand]="expandSet.has(getKey(entry))">
+          <div><strong>Request ID:</strong> {{ entry.requestId ?? NOT_RECORDED }}</div>
+          <div><strong>Jira issue:</strong> {{ entry.issueKey ?? NOT_RECORDED }}</div>
+          <div><strong>Record found:</strong> {{ describeRecordFound(entry) }}</div>
+          <div style="margin-top: 0.5rem"><strong>Unredacted paths:</strong></div>
+          @for (path of entry.unredactedPaths; track path) {
+            <div>{{ path }}</div>
+          } @empty {
+            <div>{{ entry.unredactedPaths ? 'None' : NOT_RECORDED }}</div>
+          }
+        </tr>
+      }
+    </tbody>
+  </nz-table>
+</div>
+
+<ng-template #noEntries>
+  @if (nextCursor) {
+    No entries found yet. Load more to search further back.
+  } @else if (!isLoading && !hasFailed && !isPeriodTooLong) {
+    No entries in this period for these filters
+  }
+</ng-template>
+
+@if (nextCursor) {
+  <div style="margin-top: 1rem; text-align: center">
+    <button nz-button type="button" [disabled]="isLoading" (click)="loadMore()">Load more</button>
+  </div>
+}
